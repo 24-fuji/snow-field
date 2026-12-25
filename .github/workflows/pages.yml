@@ -1,0 +1,37 @@
+# Webアプリ版を GitHub Pages に公開する
+# リポジトリの Settings > Pages > Source が「GitHub Actions」になっている必要がある
+name: Webアプリを公開
+
+on:
+  push:
+    branches: [main]
+    paths: [web/**, .github/workflows/pages.yml]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    environment:
+      name: github-pages
+      url: ${{ steps.deploy.outputs.page_url }}
+    steps:
+      - uses: actions/checkout@v7
+      - name: three.js を埋め込んだ1個の HTML にする
+        run: |
+          python3 web/bundle.py
+          mkdir _site
+          cp dist/snow-field-web.html _site/index.html
+      - uses: actions/configure-pages@v6
+      - uses: actions/upload-pages-artifact@v5
+      - id: deploy
+        uses: actions/deploy-pages@v5
