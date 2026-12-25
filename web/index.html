@@ -1,0 +1,471 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<title>雪原シミュレーター</title>
+<meta name="claude:search" content="ブラウザで動く3Dの雪原。降雪、風、気温、雪の水分量、路面の凍結をスライダーで変えると、積雪、吹きだまり、つらら、車の滑り方が変わる。オレンジ色の4輪車を運転して轍をつけたり、雪をなでて崩したりできる。Snow simulator, winter driving sandbox.">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Zen+Kaku+Gothic+New:wght@400;500;700&display=swap">
+<style>
+:root{color-scheme:light dark;--bg:light-dark(#f5f6f3,#16201c);--ink:light-dark(#17211d,#eef2ee);--soft:light-dark(#56635d,#a9b7b0);--line:light-dark(#d5dad5,#33433c);--field:light-dark(#fff,#1f2c27);--hot:light-dark(#c63f12,#ff7a45)}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+html,body{height:100%}
+body{margin:0;display:grid;grid-template-columns:minmax(0,1fr) 372px;background:var(--bg);color:var(--ink);font:16px/1.5 "Zen Kaku Gothic New","Hiragino Sans","Noto Sans JP",sans-serif;overflow:hidden}
+#view{position:relative;height:100%;background:#aebccb;overflow:hidden}
+canvas{display:block;width:100%;height:100%;touch-action:none;cursor:grab}
+canvas.touching{cursor:crosshair}
+#wait{position:absolute;inset:0;display:grid;place-content:center;color:#17211d;font-size:18px;text-align:center;padding:24px}
+#gauge{position:absolute;left:16px;top:16px;display:flex;flex-wrap:wrap;gap:4px 22px;padding:10px 16px;border-radius:10px;background:#101a16cc;color:#fff;font-size:14px;max-width:calc(100% - 32px)}
+#gauge b{font-size:20px;font-weight:700;font-variant-numeric:tabular-nums;margin-left:6px}
+#tools{position:absolute;left:16px;bottom:16px;display:flex;flex-wrap:wrap;gap:8px;max-width:calc(100% - 200px)}
+#pad{position:absolute;right:16px;bottom:16px;display:grid;grid-template-columns:repeat(3,48px);gap:6px}
+#pad button:first-child{grid-column:2}#pad button:nth-child(2){grid-column:1}
+button{font:inherit;font-size:15px;min-height:44px;padding:0 14px;border:1px solid var(--line);border-radius:9px;background:var(--field);color:var(--ink);cursor:pointer}
+button:hover{border-color:var(--ink)}
+button[aria-pressed=true]{background:var(--ink);color:var(--bg);border-color:var(--ink)}
+:focus-visible{outline:3px solid var(--hot);outline-offset:2px}
+#pad button{padding:0;touch-action:none;user-select:none}
+aside{height:100%;overflow-y:auto;padding:22px 22px 40px;border-left:1px solid var(--line)}
+h1{font-size:25px;line-height:1.15;margin:0 0 14px}
+h2{font-size:17px;margin:0}
+.presets{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;margin-bottom:18px}
+details{border-top:1px solid var(--line)}
+summary{display:flex;justify-content:space-between;align-items:center;min-height:52px;cursor:pointer;list-style:none}
+summary::-webkit-details-marker{display:none}
+summary::after{content:"";width:9px;height:9px;border:solid var(--soft);border-width:0 2px 2px 0;transform:rotate(45deg);margin-right:6px}
+details[open]>summary::after{transform:rotate(-135deg)}
+.row{padding:2px 0 14px}
+.row label{display:flex;justify-content:space-between;align-items:baseline;gap:10px;font-weight:500}
+.row output{font-weight:700;font-size:18px;font-variant-numeric:tabular-nums;white-space:nowrap}
+.row output small{font-size:13px;font-weight:400;color:var(--soft);margin-left:3px}
+.row p{margin:0;font-size:13.5px;line-height:1.45;color:var(--soft)}
+input[type=range]{width:100%;height:32px;margin:0;accent-color:var(--hot);cursor:pointer}
+.ends{display:flex;justify-content:space-between;font-size:13px;color:var(--soft);margin-top:-4px}
+.pick{display:grid;grid-auto-flow:column;grid-auto-columns:minmax(0,1fr);gap:6px;margin:6px 0 4px}
+.pick button{padding:0 4px}
+.last{border-top:1px solid var(--line);padding-top:16px;display:grid;gap:8px}
+#say{font-size:14px;min-height:21px;color:var(--soft);margin:0}
+pre{display:none;margin:0;padding:12px;font-size:13px;overflow-x:auto;background:var(--field);border:1px solid var(--line);border-radius:9px}
+@media(max-width:820px){body{grid-template-columns:minmax(0,1fr);grid-template-rows:56% 44%}aside{border-left:0;border-top:1px solid var(--line);padding:16px 16px 32px}#gauge{gap:0 14px;font-size:13px;padding:7px 12px}#gauge b{font-size:16px}#pad{grid-template-columns:repeat(3,44px)}#tools{max-width:calc(100% - 180px)}}
+</style>
+</head>
+<body>
+<main id="view">
+  <canvas id="c" aria-label="雪原の3D表示"></canvas>
+  <div id="wait">雪原を準備しています</div>
+  <div id="gauge">
+    <span>摩擦係数<b id="gMu">0.00</b></span><span>足元の雪<b id="gDepth">0.0</b> cm</span><span>速さ<b id="gSpeed">0.0</b> m/s</span><span>つらら<b id="gIce">0</b> cm</span>
+  </div>
+  <div id="tools">
+    <button id="mode" aria-pressed="false">雪をさわる</button>
+    <button id="pause" aria-pressed="false">一時停止</button>
+    <button id="clear">雪を消す</button>
+  </div>
+  <div id="pad" aria-label="車の操作">
+    <button data-k="ArrowUp" aria-label="前進">↑</button><button data-k="ArrowLeft" aria-label="左">←</button><button data-k="ArrowDown" aria-label="後退">↓</button><button data-k="ArrowRight" aria-label="右">→</button>
+  </div>
+</main>
+<aside>
+  <h1>雪原シミュレーター</h1>
+  <div class="presets" id="presets"></div>
+  <div id="panel"></div>
+  <div class="last">
+    <button id="copy">Python版の設定としてコピー</button>
+    <button id="reset">設定を最初に戻す</button>
+    <p id="say" role="status">矢印キーかWASDで車を運転できます。</p>
+    <pre id="code"></pre>
+  </div>
+</aside>
+<script type="importmap">{"imports":{"three":"https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.min.js"}}</script>
+<script>addEventListener('error',e=>{const w=document.getElementById('wait');if(w)w.textContent='表示できませんでした。WebGL2に対応したブラウザと、インターネット接続が必要です。'},true)</script>
+<script type="module">
+import * as T from 'three';
+const $ = id => document.getElementById(id);
+const clamp = (v, a, b) => v < a ? a : v > b ? b : v;
+const mix = (a, b, t) => a + (b - a) * t;
+let seed = 7;
+const rnd = () => ((seed = Math.imul(seed ^ seed >>> 15, 0x2c1b3c6d) + 0x9e3779b9 | 0) >>> 0) / 4294967296;
+const gauss = () => Math.sqrt(-2 * Math.log(1 - rnd())) * Math.cos(6.2832 * rnd());
+
+/* ---------- 設定 ---------- */
+// py は Python版の SnowParams での名前
+const GROUPS = [
+  { name: '天気', open: true, items: [
+    { id: 'snowfall', py: 'snowfall', name: '降雪の強さ', unit: 'mm/h', min: 0, max: 20, step: .5, v: 3, ends: ['やむ', '大雪'], help: '水に換算した量。乾いた雪なら1mmで約1cm積もります。' },
+    { id: 'temperature', py: 'temperature', name: '気温', unit: '℃', min: -20, max: 8, step: .5, v: -4, ends: ['厳寒', '解ける'], help: '0℃を超えると解け、下回ると路面の水が凍ります。' },
+    { id: 'wind', py: 'wind_speed', name: '風の強さ', unit: 'm/s', min: 0, max: 20, step: .5, v: 2, ends: ['無風', '吹雪'], help: '乾いた雪は6m/s前後から地面を流れ、吹きだまりになります。' },
+    { id: 'windDir', py: 'wind_direction', name: '風の向き', unit: '°', min: 0, max: 355, step: 5, v: 20, help: '風が吹いていく向き。0°が右、90°が奥です。' },
+    { id: 'rain', py: 'rain', name: '雨', unit: 'mm/h', min: 0, max: 10, step: .5, v: 0, ends: ['なし', '強い雨'], help: '氷点下で降ると、路面が凍りつきます。' }] },
+  { name: '雪と氷', open: true, items: [
+    { id: 'water', py: 'water_content', name: '雪の水分量', unit: '%', min: 0, max: 20, step: .5, v: 3, scale: .01, ends: ['粉雪', 'シャーベット'], help: '湿るほど重く、風に飛ばされにくくなります。氷点下ではつららが育ちます。' },
+    { id: 'strength', py: 'strength', name: '雪の硬さ', unit: 'kPa', min: 10, max: 200, step: 5, v: 40, scale: 1000, ends: ['深く沈む', '沈まない'], help: '踏んだときの沈みにくさです。' },
+    { id: 'freeze', name: '路面の凍結', unit: '%', min: 0, max: 100, step: 5, v: 0, ends: ['なし', '全面'], help: '凍った路面の割合。動かすとその場で張り替わります。' }] },
+  { name: '摩擦係数', items: [
+    { id: 'muDry', name: '乾いた路面', min: .3, max: 1, step: .01, v: .8 },
+    { id: 'muLoose', py: 'mu_loose', name: '新雪', min: .05, max: .8, step: .01, v: .3 },
+    { id: 'muPacked', py: 'mu_packed', name: '圧雪', min: .05, max: .8, step: .01, v: .2 },
+    { id: 'muSlush', py: 'mu_slush', name: 'シャーベット', min: .02, max: .8, step: .01, v: .12 },
+    { id: 'muIce', py: 'mu_ice', name: '冷えた氷（-10℃以下）', min: .02, max: .5, step: .01, v: .12 },
+    { id: 'muWet', py: 'mu_wet_ice', name: '濡れた氷（0℃付近）', min: .01, max: .5, step: .01, v: .05 }] },
+  { name: '時間と表示', items: [
+    { id: 'speed', py: 'time_scale', name: '天候の早回し', unit: '倍', min: 0, max: 5, step: .1, v: 2.5, log: 1, ends: ['1倍', '1日を約1分'], help: '車の動きはそのままで、降雪や凍結だけを速く進めます。' },
+    { id: 'light', name: '時間帯', pick: ['昼', '夕方', '夜'], v: 0 },
+    { id: 'detail', name: '雪面のポリゴン', pick: ['40万', '160万', '410万'], v: 1, help: 'カクつくときは減らしてください。' }] }];
+const ITEMS = GROUPS.flatMap(g => g.items), P = {}, START = Object.fromEntries(ITEMS.map(i => [i.id, i.v]));
+const LOG = v => v <= 0 ? 1 : Math.round(10 ** (v * 3.16 / 5) * 10) / 10;
+const PRESETS = [
+  ['さらさらの粉雪', { snowfall: 4, temperature: -10, wind: 1, water: 0, rain: 0 }],
+  ['湿った大雪', { snowfall: 16, temperature: -1, wind: 2, water: 7, rain: 0 }],
+  ['吹雪', { snowfall: 10, temperature: -12, wind: 16, water: 0, rain: 0 }],
+  ['つらら日和', { snowfall: 1, temperature: -3, wind: 1, water: 10, rain: 0, speed: 4 }],
+  ['凍った路面', { snowfall: 0, temperature: -1, wind: 1, water: 0, rain: 0, freeze: 60 }, 'bare'],
+  ['春の雪解け', { snowfall: 0, temperature: 7, wind: 2, water: 15, rain: 1, speed: 5 }]];
+Object.assign(P, START);
+try { const old = JSON.parse(localStorage.getItem('snow-field') || '{}'); for (const i of ITEMS) if (Number.isFinite(old[i.id])) P[i.id] = i.pick ? clamp(old[i.id] | 0, 0, i.pick.length - 1) : clamp(old[i.id], i.min, i.max); } catch {}
+const val = id => { const i = ITEMS.find(x => x.id === id); return i.log ? LOG(P[id]) : P[id] * (i.scale || 1); };
+
+/* ---------- 地面と積雪の計算（Python版 SnowCover と同じ式） ---------- */
+const W = 10, D = 8, CELL = .04, NX = 251, NY = 201, N = NX * NY;
+const A = () => new Float32Array(N);
+const ground = A(), swe = A(), depth = A(), ice = A(), water = A(), valid = A().fill(1), expo = A().fill(1), q = A(), tmp = A(), tmp2 = A(), full = A(), air = A();
+const px = i => i * CELL - W / 2, pz = j => j * CELL - D / 2;
+const at = (x, z) => clamp(Math.round((z + D / 2) / CELL), 0, NY - 1) * NX + clamp(Math.round((x + W / 2) / CELL), 0, NX - 1);
+const HOUSE = { x: -1.6, z: -1.9, w: .95, d: .7, h: .95 };
+const TREES = [[1.3, -2.9, 1.05], [3.5, -2.5, 1.2], [-4, -2.6, 1.15], [-4.3, 1.4, 1], [4.5, -.7, 1.1], [2.5, -3.4, .9], [-3.1, 3.2, .95]];
+const ROCKS = [[1.9, 1.9, .34], [2.35, 1.6, .2], [-1.2, 2.5, .27], [.7, -1.2, .19], [3.3, -.6, .24]];
+const rockTop = (r, x, z) => { const d = Math.hypot((x - r[0]) / 1.25, z - r[1]) / r[2]; return d < 1 ? r[2] * (.18 + .72 * Math.sqrt(1 - d * d)) : 0; };
+for (let j = 0, k = 0; j < NY; j++) for (let i = 0; i < NX; i++, k++) {
+  const x = px(i), z = pz(j);
+  for (const r of ROCKS) ground[k] = Math.max(ground[k], rockTop(r, x, z));
+  const hx = Math.abs(x - HOUSE.x), hz = Math.abs(z - HOUSE.z);
+  if (hx < HOUSE.w && hz < HOUSE.d) valid[k] = 0;
+  const eave = Math.max(hx - HOUSE.w - .2, hz - HOUSE.d - .24);
+  if (eave < 0) expo[k] = clamp(1 + eave / .25, 0, 1) ** 2;
+  for (const t of TREES) { const d = Math.hypot(x - t[0], z - t[1]) / (.62 * t[2]); expo[k] = Math.min(expo[k], .12 + .88 * clamp((d - .25) / .85, 0, 1) ** 1.5); }
+}
+const freshRho = () => clamp(67.9 + 51.3 * Math.exp(clamp(P.temperature, -25, 2) / 2.59) + 1000 * val('water'), 50, 500);
+const hard = () => val('strength') * (1 - .7 * clamp((val('water') - .05) / .15, 0, 1));
+const repose = () => { const w = val('water'); return .8 + .6 * clamp(w / .04, 0, 1) - 1.2 * clamp((w - .08) / .1, 0, 1); };
+const rhoAt = k => swe[k] / Math.max(depth[k], 1e-6);
+function muAt(k) {
+  const wet = clamp((val('water') - .05) / .1, 0, 1), pack = clamp((rhoAt(k) - 150) / 300, 0, 1);
+  const snow = mix(mix(P.muLoose, P.muPacked, pack), P.muSlush, wet), cold = mix(P.muIce, P.muWet, clamp(1 + P.temperature / 10, 0, 1));
+  return mix(mix(P.muDry, cold, clamp(ice[k] / 5e-4, 0, 1)), snow, 1 - Math.exp(-swe[k] / 1.5));
+}
+function press(k, pa, most) {
+  if (depth[k] < 1e-4) return;
+  const a = hard(), r = (Math.sqrt(pa * pa + 4 * a * pa) - pa) / (2 * a);
+  depth[k] -= clamp(depth[k] - swe[k] / Math.max(r * 600, 1e-3), 0, most);
+}
+let clock = 0;
+const windNow = () => { const w = 1 + .3 * (.6 * Math.sin(.9 * clock) + .4 * Math.sin(2.3 * clock + 1)), a = P.windDir * Math.PI / 180; return [P.wind * w * Math.cos(a), -P.wind * w * Math.sin(a)]; };
+function settle(n) {
+  const lim = repose() * CELL, dirs = [1, -1, NX, -NX];
+  for (; n--;) {
+    tmp.fill(0); tmp2.fill(0);
+    for (let j = 1; j < NY - 1; j++) for (let k = j * NX + 1, e = k + NX - 2; k < e; k++) {
+      const d = depth[k]; if (d < 1e-5) continue;
+      const top = ground[k] + ice[k] + d, rho = swe[k] / d;
+      for (const o of dirs) { const m = k + o; if (!valid[m]) continue; const f = Math.min((top - ground[m] - ice[m] - depth[m] - lim) * .2, d * .25); if (f > 0) { tmp[k] -= f; tmp[m] += f; tmp2[k] -= f * rho; tmp2[m] += f * rho; } }
+    }
+    for (let k = 0; k < N; k++) { depth[k] = Math.max(depth[k] + tmp[k], 0); swe[k] = Math.max(swe[k] + tmp2[k], 0); }
+  }
+}
+function drift(dt) {
+  const [wx, wz] = windNow(), sp = Math.hypot(wx, wz); if (sp * 1.6 < 6) return;
+  const ux = wx / sp, uz = wz / sp, ax = Math.abs(ux), az = Math.abs(uz), kk = CELL / .5, wet = 100 * val('water');
+  let a = tmp, b = tmp2; for (let k = 0; k < N; k++) a[k] = ground[k] + ice[k] + depth[k];
+  for (let n = 0; n < 4; n++) { for (let j = 1; j < NY - 1; j++) for (let i = 1; i < NX - 1; i++) { const k = j * NX + i; b[k] = (a[k] * 2 + a[k - 1] + a[k + 1] + a[k - NX] + a[k + NX]) / 6; } for (let i = 0; i < NX; i++) { b[i] = a[i]; b[N - 1 - i] = a[N - 1 - i]; } for (let j = 0; j < NY; j++) { b[j * NX] = a[j * NX]; b[j * NX + NX - 1] = a[j * NX + NX - 1]; } [a, b] = [b, a]; }
+  for (let j = 0, k = 0; j < NY; j++) for (let i = 0; i < NX; i++, k++) {
+    const e = a[k + (i < NX - 1)], w = a[k - (i > 0)], s = a[k + (j < NY - 1 ? NX : 0)], n = a[k - (j > 0 ? NX : 0)];
+    const local = sp * (1 + clamp((ux * (e - w) + uz * (s - n)) / (2 * CELL), -.4, .4) + clamp((4 * a[k] - e - w - s - n) / CELL, -.2, .2));
+    const us = .043 * Math.max(local, 1e-6), ut = .043 * (6 + wet + Math.max(rhoAt(k) - 300, 0) * .03);
+    full[k] = .0832 * ut / us * Math.max(us * us - ut * ut, 0) * clamp(swe[k] / .5, 0, 1);
+  }
+  const ox = ux > 0 ? -1 : 1, oz = uz > 0 ? -1 : 1;
+  for (let n = 0; n < 3; n++) { air.set(q); for (let j = 0, k = 0; j < NY; j++) for (let i = 0; i < NX; i++, k++) { const ii = i + ox, jj = j + oz; q[k] = (full[k] * kk + (ii < 0 || ii >= NX ? air[k] : air[k + ox]) * ax + (jj < 0 || jj >= NY ? air[k] : air[k + oz * NX]) * az) / (kk + ax + az); } }
+  for (let k = 0; k < N; k++) { if (!valid[k]) continue; const o = Math.min((full[k] - q[k]) * dt / .5, swe[k] * .3), r = Math.max(rhoAt(k), 1); depth[k] = Math.max(depth[k] - o / (o > 0 ? r : Math.max(r, 200)), 0); swe[k] = Math.max(swe[k] - o, 0); }
+}
+// 屋根と木の雪は、それぞれ1つの量で表す
+const roof = { swe: 6, depth: .1 }, trees = { swe: 3 };
+function weather(real) {
+  const dt = real * val('speed'), rho = freshRho(), fall = P.snowfall / 3600 * dt, rain = P.rain / 3600 * dt;
+  const hot = Math.max(P.temperature, 0) * dt * 4 / 86400, cold = Math.max(-P.temperature, 0) * dt * 20 / 334e3;
+  for (let k = 0; k < N; k++) {
+    if (!valid[k]) continue;
+    const m = fall * expo[k]; swe[k] += m; depth[k] += m / rho;
+    let w = water[k] + rain * expo[k];
+    if (hot) { const g = Math.min(swe[k], hot); if (g) { depth[k] *= 1 - g / swe[k]; swe[k] -= g; w += g; } else { const t = Math.min(ice[k] * 917, hot); ice[k] -= t / 917; w += t; } }
+    if (cold) { const f = Math.min(w, cold); ice[k] += f / 917; w -= f; }
+    water[k] = Math.min(w, 2);
+    if (depth[k] > .55) { swe[k] *= .55 / depth[k]; depth[k] = .55; }
+  }
+  drift(dt); settle(2);
+  const slip = clamp((.65 - repose()) * 4, 0, 1) * Math.min(real * 1.5, 1);
+  const off = roof.swe * slip;
+  if (off > .01) for (let i = 0; i < 160; i++) { const k = at(HOUSE.x + (rnd() * 2 - 1) * (HOUSE.w + .15), HOUSE.z + (rnd() < .5 ? -1 : 1) * (HOUSE.d + .28 + rnd() * .12)); swe[k] += off * 3; depth[k] += off * 3 / 300; }
+  const keep = (1 - slip) * (1 - clamp((P.wind - 9) * .002 * real * (val('water') < .03), 0, .2));
+  roof.depth = roof.swe > 1e-3 ? roof.depth * keep * Math.max(1 - hot / roof.swe, 0) : 0;
+  roof.swe = Math.max(roof.swe * keep - hot, 0) + fall; roof.depth = Math.min(roof.depth + fall / rho, .32); roof.swe = Math.min(roof.swe, 90);
+  trees.swe = clamp((trees.swe + fall - hot * 2) * (1 - clamp((P.wind - 7) * .012 * real, 0, .3)), 0, 9);
+  growIcicles(dt);
+}
+/* つらら */
+const EAVES = [];
+for (const s of [-1, 1]) for (let x = -HOUSE.w - .17; x < HOUSE.w + .17; x += .034) EAVES.push({ x: HOUSE.x + x + gauss() * .006, s, gable: 0 });
+const DRIP = EAVES.map(() => Math.exp(gauss() * .8 - .35)), LONG = EAVES.map(() => .2 + .3 * rnd()), icicle = new Float32Array(EAVES.length), VOL = Math.PI / 3 * .0016;
+function growIcicles(dt) {
+  const t = P.temperature, w = clamp(val('water') / .1, 0, 2);
+  const supply = 2.2e-4 * w * Math.exp(Math.min(t, 0) / 6) * (1 - Math.exp(Math.min(t, 0) / 1.5)) * clamp(roof.swe / 3, 0, 1) * .034 * dt / 900;
+  for (let i = 0; i < icicle.length; i++) icicle[i] = t > 0 ? Math.max(icicle[i] - 2.5e-6 * t * dt, 0) : Math.min(Math.cbrt((VOL * icicle[i] ** 3 + supply * DRIP[i]) / VOL), Math.max(LONG[i], icicle[i]));
+}
+/* まだらな凍結 */
+const patch = A();
+{ const waves = Array.from({ length: 26 }, () => { const a = rnd() * 6.283, f = .8 + rnd() * 3.2; return [Math.cos(a) * f, Math.sin(a) * f, rnd() * 6.283, 1 / f]; }); for (let k = 0; k < N; k++) { const x = px(k % NX), z = pz(k / NX | 0); for (const w of waves) patch[k] += Math.sin(x * w[0] + z * w[1] + w[2]) * w[3]; } }
+const ranked = Float32Array.from(patch).sort();
+const flat = k => { for (const o of [0, 2, -2, 2 * NX, -2 * NX]) if (ground[k + o] > .001) return false; return true; }; // 岩のすぐ脇には張らせない
+function freeze() { const lv = P.freeze ? ranked[Math.min(Math.floor(N * (1 - P.freeze / 100)), N - 1)] : Infinity; for (let k = 0; k < N; k++) ice[k] = valid[k] && flat(k) && patch[k] >= lv ? .002 : 0; }
+function lay(d) { const r = freshRho(); for (let k = 0; k < N; k++) if (valid[k]) { depth[k] = d * expo[k]; swe[k] = depth[k] * r; } settle(40); }
+function wipe() { for (const a of [swe, depth, ice, water, q]) a.fill(0); roof.swe = roof.depth = trees.swe = 0; icicle.fill(0); }
+
+/* ---------- 描画 ---------- */
+const canvas = $('c'), gl = new T.WebGLRenderer({ canvas, antialias: true, powerPreference: 'high-performance' });
+gl.shadowMap.enabled = true; gl.shadowMap.type = T.PCFSoftShadowMap; gl.toneMapping = T.ACESFilmicToneMapping;
+const scene = new T.Scene(), cam = new T.PerspectiveCamera(42, 1, .05, 90);
+scene.fog = new T.Fog(0xb7c3cf, 9, 42);
+const sun = new T.DirectionalLight(0xffffff, 3), sky = new T.HemisphereLight(0xffffff, 0xffffff, 1), lamp = new T.PointLight(0xffa552, 0, 6, 1.6);
+sun.castShadow = true; sun.shadow.mapSize.set(4096, 4096); sun.shadow.normalBias = .012; sun.shadow.bias = -.0004; sun.shadow.radius = 3;
+Object.assign(sun.shadow.camera, { left: -7, right: 7, top: 6, bottom: -6, near: 1, far: 30 });
+lamp.position.set(HOUSE.x - .4, .7, HOUSE.z + HOUSE.d + .35); scene.add(sun, sun.target, sky, lamp);
+const LIGHTS = [
+  { sun: 0xfff1dc, p: [7, 7.5, 6], i: 2.9, sky: 0xb4cdf0, low: 0x8f99a6, si: .95, fog: 0xbfccd9, top: 0x7fa0c4, lamp: 1.2, e: 1 },
+  { sun: 0xffa267, p: [9, 3, 4], i: 3.2, sky: 0x9db0d8, low: 0x8a8090, si: .95, fog: 0xdcb9a8, top: 0x6d86b5, lamp: 4, e: .95 },
+  { sun: 0xa9c4ff, p: [6, 8, 5], i: .75, sky: 0x5b77a8, low: 0x35425c, si: .85, fog: 0x1d2a3d, top: 0x0b1424, lamp: 9, e: 1.05 }];
+const NOISE = `
+float hs(vec2 p){p=fract(p*vec2(123.34,456.21));p+=dot(p,p+45.32);return fract(p.x*p.y);}
+float vn(vec2 p){vec2 i=floor(p),f=fract(p);f=f*f*(3.-2.*f);return mix(mix(hs(i),hs(i+vec2(1,0)),f.x),mix(hs(i+vec2(0,1)),hs(i+vec2(1,1)),f.x),f.y);}
+float fb(vec2 p){return vn(p)*.55+vn(p*2.13+7.1)*.28+vn(p*4.37+3.7)*.17-.5;}`;
+const skyMat = new T.ShaderMaterial({ side: T.BackSide, depthWrite: false, fog: false, uniforms: { a: { value: new T.Color() }, b: { value: new T.Color() } }, vertexShader: 'varying vec3 v;void main(){v=normalize(position);gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.);}', fragmentShader: 'uniform vec3 a,b;varying vec3 v;void main(){gl_FragColor=vec4(mix(a,b,smoothstep(.02,.55,v.y)),1.);\n#include <tonemapping_fragment>\n#include <colorspace_fragment>\n}' });
+const dome = new T.Mesh(new T.SphereGeometry(70, 32, 16), skyMat); scene.add(dome);
+
+/* 雪面: 積雪の格子を画像としてGPUに渡し、頂点と法線をそこで細かく作る */
+const pix = new Uint16Array(N * 4), tex = new T.DataTexture(pix, NX, NY, T.RGBAFormat, T.HalfFloatType);
+tex.minFilter = tex.magFilter = T.LinearFilter;
+const U = { tH: { value: tex }, uWet: { value: 0 }, uSnow: { value: 0 } };
+const SURF = `uniform sampler2D tH;${NOISE}
+vec2 uvh(vec2 p){return ((p/vec2(${W}.,${D}.)+.5)*vec2(${NX-1}.,${NY-1}.)+.5)/vec2(${NX}.,${NY}.);}
+vec4 bs(vec2 p){vec2 n=vec2(${NX}.,${NY}.),u=(p/vec2(${W}.,${D}.)+.5)*(n-1.)-.0,i=floor(u),f=u-i,g=1.-f;
+vec2 w0=g*g*g/6.,w1=(4.-6.*f*f+3.*f*f*f)/6.,w3=f*f*f/6.,w2=1.-w0-w1-w3,a=w0+w1,b=w2+w3,s=(i-.5+w1/a)/n,t=(i+1.5+w3/b)/n;
+return (texture2D(tH,vec2(s.x,s.y))*a.x+texture2D(tH,vec2(t.x,s.y))*b.x)*a.y+(texture2D(tH,vec2(s.x,t.y))*a.x+texture2D(tH,vec2(t.x,t.y))*b.x)*b.y;}
+float ht(vec2 p,vec4 h){return h.r+(fb(p*2.6)*.012*(1.-.6*h.g)+fb(p*38.)*(.0010+.0085*h.g)+fb(p*110.)*(.0004+.002*h.g))*clamp(h.b/.03,0.,1.);}
+float hh(vec2 p){return ht(p,bs(p));}`;
+const snowMat = new T.MeshStandardMaterial({ roughness: .88 });
+snowMat.onBeforeCompile = s => {
+  Object.assign(s.uniforms, U);
+  s.vertexShader = s.vertexShader.replace('#include <common>', '#include <common>\n' + SURF + 'varying vec3 vP;').replace('#include <begin_vertex>', 'vec3 transformed=position;transformed.y=hh(position.xz);vP=transformed;');
+  s.fragmentShader = s.fragmentShader.replace('#include <common>', '#include <common>\n' + SURF + 'uniform float uWet;varying vec3 vP;')
+    .replace('#include <color_fragment>', `vec2 p=vP.xz;vec4 h=bs(p);float n1=fb(p*9.),n2=fb(p*46.),snowy=1.-exp(-h.b/.006);
+if(h.b*1000.+h.a*900.<1.1+n1*1.6+n2*.8)discard;
+float a1=0.,a2=0.;for(int i=0;i<6;i++){float t=float(i)*1.0472;vec2 o=vec2(cos(t),sin(t));a1+=texture2D(tH,uvh(p+o*.05)).r;a2+=texture2D(tH,uvh(p+o*.13)).r;}
+float hollow=clamp((a1/6.-h.r)/.05,-.15,1.)*.4+clamp((a2/6.-h.r)/.12,-.1,1.)*.4;
+vec3 sc=vec3(.93,.95,.975)*(1.-.10*uWet-.07*h.g+.03*n2)*(1.-hollow*vec3(.62,.46,.28));
+float frost=smoothstep(-.18,.3,n1+n2*.5);vec3 ic=mix(vec3(.17,.27,.34),vec3(.62,.74,.82),frost*.7);
+diffuseColor.rgb=mix(ic,sc,snowy);`)
+    .replace('#include <roughnessmap_fragment>', 'float roughnessFactor=mix(mix(.07,.45,frost),.9-.35*uWet,snowy);')
+    .replace('#include <normal_fragment_maps>', `float e=.005,c0=hh(p);vec3 wn=normalize(vec3(c0-hh(p+vec2(e,0.)),e,c0-hh(p+vec2(0.,e))));normal=normalize((viewMatrix*vec4(wn,0.)).xyz);`)
+    .replace('#include <emissivemap_fragment>', `vec2 gc=floor(p*210.);float gl0=hs(gc);vec3 gv=normalize(cameraPosition-vP);float sp=step(.9965,gl0)*pow(max(sin(gl0*9000.+dot(gv,vec3(41.,37.,43.))),0.),8.)*(1.-uWet)*snowy;totalEmissiveRadiance+=sp*.9;`);
+};
+const snowMesh = new T.Mesh(new T.BufferGeometry(), snowMat); snowMesh.receiveShadow = true; snowMesh.frustumCulled = false; scene.add(snowMesh);
+function meshDetail() { const [a, b] = [[500, 400], [1000, 800], [1600, 1280]][P.detail]; snowMesh.geometry.dispose(); const g = new T.PlaneGeometry(W, D, a, b); g.rotateX(-Math.PI / 2); g.deleteAttribute('uv'); snowMesh.geometry = g; }
+const half = T.DataUtils.toHalfFloat;
+function upload() {
+  for (let k = 0, o = 0; k < N; k++, o += 4) { pix[o] = half(ground[k] + ice[k] + depth[k]); pix[o + 1] = half(clamp((rhoAt(k) - 150) / 300, 0, 1) * (depth[k] > .001)); pix[o + 2] = half(valid[k] ? depth[k] : 0); pix[o + 3] = half(valid[k] ? ice[k] : 0); }
+  tex.needsUpdate = true;
+}
+/* 形を作る道具 */
+const V3 = (x, y, z) => new T.Vector3(x, y, z);
+function solid(pos, idx, nor) { const g = new T.BufferGeometry(); g.setAttribute('position', new T.BufferAttribute(new Float32Array(pos), 3)); if (idx) g.setIndex(idx); nor ? g.setAttribute('normal', new T.BufferAttribute(new Float32Array(nor), 3)) : g.computeVertexNormals(); return g; }
+const shade = c => new T.MeshStandardMaterial({ color: c, roughness: .9 });
+const put = (g, m, x = 0, y = 0, z = 0, to = scene) => { const o = new T.Mesh(g, m); o.position.set(x, y, z); o.castShadow = o.receiveShadow = true; to.add(o); return o; };
+const box = (w, h, d) => new T.BoxGeometry(w, h, d);
+const wob = (x, y, z, s) => Math.sin(x * 3.1 + s) * Math.sin(y * 2.7 + s * 1.7) + .6 * Math.sin(z * 5.3 + x * 4.1 + s * 2.3) + .35 * Math.sin(y * 11 + z * 9 + s);
+function timber(r, len, rough = .06, a = 48, b = 60) { const g = new T.CylinderGeometry(r, r, len, a, b), p = g.attributes.position, s = rnd() * 99; for (let i = 0; i < p.count; i++) { const x = p.getX(i), y = p.getY(i), z = p.getZ(i), t = Math.atan2(z, x), f = 1 + rough * (.5 * Math.sin(t * 11 + 2 * wob(x, y * 2, z, s)) + .35 * Math.sin(t * 23 + y * 6 + s) + .4 * wob(x * 9, y * 5, z * 9, s)); p.setX(i, x * f); p.setZ(i, z * f); } g.computeVertexNormals(); return g; }
+/* 地面、丘 */
+const soil = shade(0x4a4437); soil.onBeforeCompile = s => { s.vertexShader = s.vertexShader.replace('#include <common>', '#include <common>\nvarying vec3 vW;').replace('#include <begin_vertex>', '#include <begin_vertex>\nvW=position;'); s.fragmentShader = s.fragmentShader.replace('#include <common>', '#include <common>\nvarying vec3 vW;' + NOISE).replace('#include <color_fragment>', 'float road=smoothstep(.62,.60,abs(vW.z-.25+.12*sin(vW.x*.8)));float g1=fb(vW.xz*7.),g2=fb(vW.xz*55.);diffuseColor.rgb=mix(mix(vec3(.13,.105,.07),vec3(.17,.16,.08),smoothstep(-.1,.25,g1)),vec3(.075,.075,.08),road)*(1.+g2*1.1);'); };
+{ const g = new T.PlaneGeometry(W, D, 1, 1); g.rotateX(-Math.PI / 2); put(g, soil).castShadow = false; }
+const hillAt = (x, z) => { const d = Math.hypot(Math.max(Math.abs(x) - W / 2, 0), Math.max(Math.abs(z) - D / 2, 0)); return clamp(d / 16, 0, 1) ** 1.5 * (2.6 + 1.5 * Math.sin(x * .23 + 1) * Math.cos(z * .19) + .7 * Math.sin(x * .51 - z * .37)); };
+const hillMat = new T.MeshStandardMaterial({ roughness: .95 });
+hillMat.onBeforeCompile = s => { s.uniforms.uSnow = U.uSnow; s.vertexShader = s.vertexShader.replace('#include <common>', '#include <common>\nvarying vec3 vW;').replace('#include <begin_vertex>', '#include <begin_vertex>\nvW=position;'); s.fragmentShader = s.fragmentShader.replace('#include <common>', '#include <common>\nvarying vec3 vW;uniform float uSnow;' + NOISE).replace('#include <color_fragment>', 'float g1=fb(vW.xz*3.),g2=fb(vW.xz*21.);diffuseColor.rgb=mix(vec3(.13,.115,.07)*(1.+g2),vec3(.90,.925,.955)*(1.+.05*g2),smoothstep(.2,.6,uSnow+g1*.5));').replace('#include <normal_fragment_maps>', 'normal=normalize(normal+.10*(viewMatrix*vec4(fb(vW.xz*2.6),0.,fb(vW.zx*2.6+9.),0.)).xyz);'); };
+let hills; { const M = 300, R = 84, g = new T.PlaneGeometry(R, R, M, M); g.rotateX(-Math.PI / 2); const p = g.attributes.position; for (let i = 0; i < p.count; i++) { let x = p.getX(i), z = p.getZ(i); /* 中央ほど細かく、縁は雪原の枠に合わせる */ const f = v => Math.sign(v) * (Math.abs(v) / (R / 2)) ** 1.6 * R / 2; x = f(x); z = f(z); if (Math.abs(Math.abs(x) - W / 2) < .09 && Math.abs(z) < D / 2 + .1) x = Math.sign(x) * W / 2; if (Math.abs(Math.abs(z) - D / 2) < .09 && Math.abs(x) < W / 2 + .1) z = Math.sign(z) * D / 2; const inside = Math.abs(x) < W / 2 - .001 && Math.abs(z) < D / 2 - .001; p.setXYZ(i, x, inside ? -1 : hillAt(x, z) - .002, z); } g.computeVertexNormals(); const nn = g.attributes.normal; for (let i = 0; i < p.count; i++) if (Math.abs(p.getX(i)) < W / 2 + .3 && Math.abs(p.getZ(i)) < D / 2 + .3) nn.setXYZ(i, 0, 1, 0); hills = put(g, hillMat); hills.castShadow = false; }
+/* 岩 */
+const stone = shade(0x6d6e70);
+for (const r of ROCKS) { const g = new T.SphereGeometry(1, 128, 80), p = g.attributes.position, s = rnd() * 50; for (let i = 0; i < p.count; i++) { const x = p.getX(i), y = p.getY(i), z = p.getZ(i), f = 1 + .035 * wob(x * 1.5, y * 1.5, z * 1.5, s) + .012 * wob(x * 7, y * 7, z * 7, s) - .02; p.setXYZ(i, x * f * 1.25 * r[2], y * f * .72 * r[2], z * f * r[2]); } g.computeVertexNormals(); put(g, stone, r[0], .18 * r[2], r[1]); }
+/* 針葉樹。枝の雪は uSnow に応じて膨らむ */
+function conifer(tiers, branches, twigs, per, thick, round) {
+  const v = [], n = [], c = [], pad = [], pn = [], pc = [], pi = [], H = 2.1, ball = new T.IcosahedronGeometry(1, round), bp = ball.attributes.position;
+  for (let k = 0; k < tiers; k++) { const t = k / (tiers - 1), R = .62 * (1 - t) ** .85 + .07, y0 = .5 + t * (H - .55), nb = Math.max(branches * (1 - .62 * t) | 0, 6);
+    for (let b = 0; b < nb; b++) { const a = (b + rnd() * .7) / nb * 6.2832 + k * .7, ln = R * (.8 + .4 * rnd()), ca = Math.cos(a), sa = Math.sin(a), y1 = y0 + (rnd() - .5) * .07, fall = u => y1 + .10 * (1 - t) - ln * (.52 * u - .16 * u * u) ;
+      for (let w = 0; w < twigs; w++) { const u = Math.sqrt(.03 + .97 * rnd()), sd = rnd() < .5 ? -1 : 1, bx = ca * ln * u, bz = sa * ln * u, by = fall(u), sl = (.05 + .09 * (1 - u) + .02 * rnd()) * (1 - .35 * t);
+        const dx = ca * .75 - sa * sd * .65 + gauss() * .12, dy = -.26 + gauss() * .1, dz = sa * .75 + ca * sd * .65 + gauss() * .12;
+        for (let e = 0; e < per; e++) { const s = (e + .5) / per * sl, x = bx + dx * s, y = by + dy * s, z = bz + dz * s; let ex = dx * .7 + gauss() * .55, ey = dy * .7 + gauss() * .55, ez = dz * .7 + gauss() * .55; const L = (.02 + .018 * rnd()) / Math.hypot(ex, ey, ez); ex *= L; ey *= L; ez *= L; let wx = -ez, wz = ex; const wl = thick / (Math.hypot(wx, wz) || 1); wx *= wl; wz *= wl;
+          v.push(x - wx, y, z - wz, x + wx, y, z + wz, x + ex, y + ey, z + ez); const sh = .45 + .55 * u + rnd() * .18, q0 = ca * .5, q2 = sa * .5; for (let m = 0; m < 3; m++) { n.push(q0, .8, q2); c.push(.055 * sh, .135 * sh, .075 * sh); } } }
+      if (rnd() < .86) { const u = .62, cx = ca * ln * u, cz = sa * ln * u, cy = fall(u) + .012, la = ln * .40, lb = (.035 + .05 * R) * (.7 + .6 * rnd()), base = pad.length / 3, s = rnd() * 9; for (let i = 0; i < bp.count; i++) { const f = 1 + .13 * wob(bp.getX(i) * 2, bp.getY(i) * 2, bp.getZ(i) * 2, s), X = bp.getX(i) * f, Y = bp.getY(i) * f, Z = bp.getZ(i) * f; const lx = X * la, lz = Z * lb; pad.push(lx * ca - lz * sa, Y * .042 - lx * .36, lx * sa + lz * ca); pn.push(X * ca * .5 - Z * sa, Y + .35, X * sa * .5 + Z * ca); pc.push(cx, cy, cz); } for (let i = 0; i < bp.count; i++) pi.push(base + i); }
+    } }
+  const g = solid(v, null, n); g.setAttribute('color', new T.BufferAttribute(new Float32Array(c), 3));
+  const s = solid(pad, pi, pn); s.setAttribute('mid', new T.BufferAttribute(new Float32Array(pc), 3)); return [g, s];
+}
+const leaf = new T.MeshStandardMaterial({ vertexColors: true, roughness: .85, side: T.DoubleSide }), uTree = { value: 0 };
+leaf.onBeforeCompile = s => { s.uniforms.uTree = uTree; s.vertexShader = s.vertexShader.replace('#include <common>', '#include <common>\nvarying vec3 vW;').replace('#include <begin_vertex>', '#include <begin_vertex>\nvW=position;'); s.fragmentShader = s.fragmentShader.replace('#include <common>', '#include <common>\nvarying vec3 vW;uniform float uTree;' + NOISE).replace('#include <color_fragment>', '#include <color_fragment>\ndiffuseColor.rgb=mix(diffuseColor.rgb,vec3(.85,.89,.94),smoothstep(.62,.2,fb(vW.xz*26.+vW.y*7.)+.5)*uTree*.6);'); };
+const padMat = new T.MeshStandardMaterial({ color: 0xeef3f8, roughness: .9 }), padDepth = new T.MeshDepthMaterial({ depthPacking: T.RGBADepthPacking });
+for (const m of [padMat, padDepth]) m.onBeforeCompile = s => { s.uniforms.uTree = uTree; s.vertexShader = s.vertexShader.replace('#include <common>', '#include <common>\nattribute vec3 mid;uniform float uTree;').replace('#include <begin_vertex>', 'float gw=clamp(uTree*1.25-fract(mid.x*37.+mid.z*61.)*.25,0.,1.);vec3 transformed=mid+position*vec3(sqrt(gw),gw,sqrt(gw));'); };
+const bark = shade(0x3b2d22);
+function plant(list, geo, near = true) { const [g, s] = geo, tr = timber(.05, 1.5, .1, 40, 40); [[g, leaf], [s, padMat], [tr, bark]].forEach(([geom, m], i) => { const o = new T.InstancedMesh(geom, m, list.length), M = new T.Matrix4(), R = new T.Quaternion(); list.forEach((t, j) => { R.setFromAxisAngle(V3(0, 1, 0), t[4] ?? j * 1.9); M.compose(V3(t[0], (t[3] || 0) + (i === 2 ? .7 * t[2] : 0), t[1]), R, V3(t[2], t[2], t[2])); o.setMatrixAt(j, M); }); o.castShadow = near; o.receiveShadow = near && i !== 0; o.frustumCulled = false; if (i === 1) o.customDepthMaterial = padDepth; scene.add(o); }); }
+plant(TREES, conifer(13, 26, 17, 11, .0017, 2));
+{ const far = []; while (far.length < 90) { const a = rnd() * 6.283, r = 7 + 17 * rnd(), x = r * Math.cos(a), z = r * Math.sin(a) - 1; if (z > 5.5 && Math.abs(x) < 9 || Math.abs(x) < 6.2 && Math.abs(z) < 5.2) continue; far.push([x, z, 1.1 + 1.1 * rnd(), hillAt(x, z) - .03, rnd() * 6]); } plant(far, conifer(11, 14, 7, 4, .006, 0), false); }
+/* 小屋 */
+const logs = [shade(0x7a5233), shade(0x68452b)], plank = shade(0x46342a), wood = shade(0x4c3524), glow = new T.MeshStandardMaterial({ color: 0x3a2410, emissive: 0xffa040, emissiveIntensity: 1 });
+{ const { x, z, w, d, h } = HOUSE; put(box(w * 2 - .06, h, d * 2 - .06), logs[1], x, h / 2, z);
+  for (let i = 0; i < 9; i++) for (const s of [-1, 1]) { const y = .055 + i * .108; let o = put(timber(.058, w * 2 + .2), logs[i % 2], x, y, z + s * d); o.rotation.z = Math.PI / 2; if (i < 8) { o = put(timber(.058, d * 2 + .2), logs[(i + 1) % 2], x + s * w, y + .054, z); o.rotation.x = Math.PI / 2; } }
+  const sh = new T.Shape([new T.Vector2(-d, 0), new T.Vector2(d, 0), new T.Vector2(0, d * .65)]); for (const s of [-1, 1]) { const o = put(new T.ExtrudeGeometry(sh, { depth: .05, bevelEnabled: false }), wood, x + s * w - (s > 0 ? .02 : .03), h, z); o.rotation.y = Math.PI / 2; }
+  for (const s of [-1, 1]) for (let i = 0; i < 9; i++) { const o = put(box(w * 2 + .36, .022, .125), plank, x, 0, z); const r = .06 + i * .118; o.position.set(x, h + d * .65 + .05 - r * .545 + (i % 2) * .004, z + s * r * .838); o.rotation.x = s * .576; }
+  put(box(.2, .62, .2), stone, x - .5, h + .55, z - .22); put(box(.25, .05, .25), stone, x - .5, h + .87, z - .22);
+  const f = z + d + .055; put(box(.3, .6, .03), wood, x + .45, .33, f); put(new T.SphereGeometry(.018, 24, 16), shade(0xaaa49a), x + .34, .33, f + .03); put(box(.5, .06, .3), stone, x + .45, .03, f + .14);
+  put(box(.52, .36, .03), wood, x - .38, .56, f); for (const a of [-1, 1]) for (const b of [-1, 1]) put(box(.215, .14, .012), glow, x - .38 + a * .118, .56 + b * .08, f + .014).castShadow = false; }
+/* 屋根の雪 */
+const roofMat = new T.MeshStandardMaterial({ color: 0xf1f5fa, roughness: .9, side: T.DoubleSide }), roofSnow = [], RX = HOUSE.w * 2 + .38, RL = 1.13, ANG = .576;
+for (const s of [-1, 1]) { const g = new T.PlaneGeometry(RX, RL, 260, 130); if (s > 0) { const x = g.index.array; for (let i = 0; i < x.length; i += 3) [x[i], x[i + 1]] = [x[i + 1], x[i]]; } const m = put(g, roofMat); m.userData = { s, base: Float32Array.from(g.attributes.position.array) }; m.frustumCulled = false; roofSnow.push(m); }
+let roofShown = -1;
+function drawRoof() {
+  if (Math.abs(roof.depth - roofShown) < .001) return; roofShown = roof.depth;
+  for (const m of roofSnow) { const { s, base } = m.userData, p = m.geometry.attributes.position; m.visible = roof.depth > .002;
+    for (let i = 0; i < p.count; i++) { const u = base[i * 3], v = base[i * 3 + 1] + RL / 2, ed = Math.min(RX / 2 - Math.abs(u), RL - v), rr = .02 + roof.depth * .7, e = Math.sqrt(1 - (1 - clamp(ed / rr, 0, 1)) ** 2); const th = roof.depth * e * (1 + .05 * wob(u * 2, v * 2, 0, 1)) + .004 * wob(u * 9, v * 9, 1, 2) * e - (e ? 0 : .012), hang = clamp(v / RL, 0, 1) ** 6 * roof.depth * .12; const sl = v + hang; p.setXYZ(i, HOUSE.x + u, HOUSE.h + HOUSE.d * .65 + .066 - sl * Math.sin(ANG) + th * mix(1, Math.cos(ANG), clamp(v * 6, 0, 1)) - hang * .3, HOUSE.z + s * (sl * Math.cos(ANG) + th * Math.sin(ANG) * clamp(v * 6, 0, 1))); }
+    p.needsUpdate = true; m.geometry.computeVertexNormals(); }
+}
+/* つらら */
+const icG = new T.CylinderGeometry(1, .03, 1, 16, 28, true); { const p = icG.attributes.position; for (let i = 0; i < p.count; i++) { const t = .5 - p.getY(i), a = Math.atan2(p.getZ(i), p.getX(i)), r = ((1 - t) ** .75 + .8 * Math.exp(-t * 13)) * (1 + .09 * Math.sin(t * 44 + Math.sin(a) * .8) * (1 - t)) + .01; p.setXYZ(i, r * Math.cos(a) + .5 * t * t, -t, r * Math.sin(a)); } icG.computeVertexNormals(); }
+const icM = new T.MeshPhysicalMaterial({ color: 0xd8ecfa, roughness: .06, transparent: true, opacity: .62, emissive: 0x9fc4de, emissiveIntensity: .12, clearcoat: 1, side: T.DoubleSide });
+const spikes = new T.InstancedMesh(icG, icM, EAVES.length); spikes.frustumCulled = false; scene.add(spikes);
+const mm = new T.Matrix4(), qq = new T.Quaternion();
+function drawIcicles() { EAVES.forEach((e, i) => { const L = icicle[i] < .006 ? 0 : icicle[i], r = L * .042 + (L ? .0015 : 0); qq.setFromAxisAngle(V3(0, 1, 0), i * 2.4); mm.compose(V3(e.x, HOUSE.h + HOUSE.d * .65 + .035 - 1.085 * Math.sin(ANG), HOUSE.z + e.s * 1.085 * Math.cos(ANG)), qq, V3(r, L, r)); spikes.setMatrixAt(i, mm); }); spikes.instanceMatrix.needsUpdate = true; }
+/* 柵 */
+const POSTS = []; for (let i = 0; i < 9; i++) POSTS.push(-.2 + i * .58);
+for (const x of POSTS) put(timber(.036, .52, .08), wood, x, .2, -.72);
+for (let i = 0; i < 8; i++) for (const y of [.2, .35]) { const o = put(timber(.024, .62, .1), wood, POSTS[i] + .29, y + gauss() * .006, -.68); o.rotation.z = Math.PI / 2 + gauss() * .01; }
+const caps = POSTS.map(x => { const o = put(new T.SphereGeometry(.05, 32, 20, 0, 6.2832, 0, 1.6), padMat.clone(), x, .455, -.72); o.material.onBeforeCompile = () => {}; return o; });
+/* 車 */
+const car = new T.Group(), body = new T.Group(), wheels = []; scene.add(car); car.add(body);
+{ const paint = new T.MeshPhysicalMaterial({ color: 0xd8481a, roughness: .35, clearcoat: .8, clearcoatRoughness: .2 }), dark = new T.MeshStandardMaterial({ color: 0x17191b, roughness: .55 }), metal = new T.MeshStandardMaterial({ color: 0xa9afb5, roughness: .35, metalness: .7 }), rub = shade(0x131415);
+  const plate = (w, h, d, r) => { const s = new T.Shape(); s.moveTo(-w / 2 + r, -d / 2); s.lineTo(w / 2 - r, -d / 2); s.absarc(w / 2 - r, -d / 2 + r, r, -Math.PI / 2, 0); s.lineTo(w / 2, d / 2 - r); s.absarc(w / 2 - r, d / 2 - r, r, 0, Math.PI / 2); s.lineTo(-w / 2 + r, d / 2); s.absarc(-w / 2 + r, d / 2 - r, r, Math.PI / 2, Math.PI); s.lineTo(-w / 2, -d / 2 + r); s.absarc(-w / 2 + r, -d / 2 + r, r, Math.PI, Math.PI * 1.5); const g = new T.ExtrudeGeometry(s, { depth: h - .024, bevelSize: .012, bevelThickness: .012, bevelSegments: 5, curveSegments: 14 }); g.rotateX(-Math.PI / 2); return g; };
+  put(plate(.56, .1, .25, .05), paint, 0, .115, 0, body); put(plate(.3, .075, .2, .03), dark, -.05, .22, 0, body); put(plate(.23, .015, .16, .02), metal, -.06, .297, 0, body);
+  put(new T.CylinderGeometry(.01, .01, .12, 20), metal, .15, .27, 0, body); put(new T.CylinderGeometry(.045, .048, .05, 40), dark, .15, .35, 0, body); put(new T.CylinderGeometry(.049, .049, .012, 40), metal, .15, .352, 0, body); put(new T.CylinderGeometry(.0035, .0035, .34, 8), dark, -.22, .4, .09, body);
+  const beam = new T.MeshStandardMaterial({ color: 0xffffff, emissive: 0xffe3b0, emissiveIntensity: 2 }); for (const s of [-1, 1]) { const o = put(new T.CylinderGeometry(.024, .024, .012, 28), beam, .294, .165, s * .08, body); o.rotation.z = Math.PI / 2; }
+  for (const a of [1, -1]) for (const b of [1, -1]) { const g = new T.Group(); g.position.set(a * .2, .115, b * .195); car.add(g); const tire = put(new T.TorusGeometry(.078, .037, 28, 72), rub, 0, 0, 0, g); tire.scale.z = 1.05; const hub = put(new T.CylinderGeometry(.056, .056, .056, 40), metal, 0, 0, 0, g); hub.rotation.x = Math.PI / 2; const nut = put(new T.CylinderGeometry(.02, .02, .066, 6), dark, 0, 0, 0, g); nut.rotation.x = Math.PI / 2;
+    const lug = new T.InstancedMesh(box(.011, .013, .034), rub, 52); for (let i = 0; i < 52; i++) { const t = (i >> 1) / 26 * 6.2832 + (i & 1) * .12; mm.compose(V3(Math.cos(t) * .113, Math.sin(t) * .113, (i & 1 ? 1 : -1) * .018), qq.setFromAxisAngle(V3(0, 0, 1), t), V3(1, 1, 1)); lug.setMatrixAt(i, mm); } lug.castShadow = true; g.add(lug); wheels.push(g); } }
+/* 降る雪 */
+const FL = 9000, flakes = (() => { const g = new T.BufferGeometry(), a = new Float32Array(FL * 4); for (let i = 0; i < a.length; i++) a[i] = rnd(); g.setAttribute('position', new T.BufferAttribute(new Float32Array(FL * 3), 3)); g.setAttribute('r', new T.BufferAttribute(a, 4)); const m = new T.ShaderMaterial({ transparent: true, depthWrite: false, uniforms: { off: { value: V3(0, 0, 0) }, mid: { value: V3(0, 0, 0) }, size: { value: 1 }, px: { value: 1 }, col: { value: new T.Color(1, 1, 1) }, t: { value: 0 } }, vertexShader: 'attribute vec4 r;uniform vec3 off,mid;uniform float size,px,t;varying float al;void main(){vec3 b=vec3(13.,6.,13.);vec3 p=r.xyz*b+off*(.8+.4*r.w);p.xz+=vec2(sin(t*1.3+r.w*40.),cos(t*1.1+r.w*70.))*.09;p=mod(p-mid+b*.5,b)-b*.5+mid;p.y=mod(p.y,b.y);vec4 m=viewMatrix*vec4(p,1.);gl_Position=projectionMatrix*m;gl_PointSize=min(px*size*(.6+r.w)*.019/-m.z,px*.03);al=smoothstep(.3,1.2,-m.z);}', fragmentShader: 'uniform vec3 col;varying float al;void main(){float d=length(gl_PointCoord-.5);gl_FragColor=vec4(col,smoothstep(.5,.18,d)*al*.9);\n#include <colorspace_fragment>\n}' }); const o = new T.Points(g, m); o.frustumCulled = false; scene.add(o); return o; })();
+function lights() { const L = LIGHTS[P.light]; sun.color.set(L.sun); sun.position.set(...L.p); sun.intensity = L.i; sky.color.set(L.sky); sky.groundColor.set(L.low); sky.intensity = L.si; scene.fog.color.set(L.fog); skyMat.uniforms.a.value.set(L.fog); skyMat.uniforms.b.value.set(L.top); lamp.intensity = L.lamp; glow.emissiveIntensity = 1 + P.light * .7; gl.toneMappingExposure = L.e; flakes.material.uniforms.col.value.set(P.light === 2 ? 0x9fb0cc : 0xffffff); }
+
+/* ---------- 車の動き ---------- */
+const S = { x: -3.4, z: .5, a: 0, vx: 0, vz: 0, w: 0, y: 0, mu: .3, d: 0, spin: [0, 0, 0, 0], pitch: 0, roll: 0 }, keys = new Set();
+const WALLS = [[HOUSE.x, HOUSE.z, HOUSE.w + .1, HOUSE.d + .1], [POSTS[0] + 2.32, -.7, 2.36, .06]];
+function drive(dt, gas, turn) {
+  const c = Math.cos(S.a), s = -Math.sin(S.a); let mu = 0, dp = 0; const ys = [];
+  [[1, 1], [1, -1], [-1, 1], [-1, -1]].forEach(([a, b], i) => { const x = S.x + c * a * .2 - s * b * .195, z = S.z + s * a * .2 + c * b * .195, k = at(x, z), ci = k % NX, cj = k / NX | 0; mu += muAt(k) / 4; dp += depth[k] / 4;
+    for (let j = -2; j <= 2; j++) for (let ii = -2; ii <= 2; ii++) { const X = ci + ii, Z = cj + j; if (X < 0 || Z < 0 || X >= NX || Z >= NY) continue; const ox = px(X) - x, oz = pz(Z) - z, l = Math.abs(ox * c + oz * s), t = Math.abs(-ox * s + oz * c); if (l < .06 && t < .045) press(Z * NX + X, 9000, 1.2 * dt); }
+    ys[i] = ground[k] + ice[k] + depth[k]; });
+  const vf = S.vx * c + S.vz * s, vl = -S.vx * s + S.vz * c, lim = mu * 9.81, goal = gas * 1.5;
+  let af = clamp((goal - vf) * 7, -lim, lim), al = clamp(-vl * 12, -lim, lim); const m = Math.hypot(af, al); if (m > lim) { af *= lim / m; al *= lim / m; }
+  af -= clamp(vf * 6, -1, 1) * Math.min(dp * 7, 1.6);
+  S.vx += (af * c - al * s) * dt; S.vz += (af * s + al * c) * dt;
+  S.w += clamp((turn * 1.7 - S.w) * 9, -lim * 4, lim * 4) * dt;
+  S.a += S.w * dt; S.x += S.vx * dt; S.z += S.vz * dt;
+  const out = (nx, nz, by) => { S.x += nx * by; S.z += nz * by; const v = S.vx * nx + S.vz * nz; if (v < 0) { S.vx -= v * nx; S.vz -= v * nz; } }, R = .3;
+  for (const [x, z, r] of [...TREES.map(t => [t[0], t[1], .06]), ...ROCKS.map(r => [r[0], r[1], r[2] * .95])]) { const dx = S.x - x, dz = S.z - z, d = Math.hypot(dx, dz) || 1; if (d < r + R) out(dx / d, dz / d, r + R - d); }
+  for (const [x, z, w, d] of WALLS) { const nx = clamp(S.x, x - w, x + w), nz = clamp(S.z, z - d, z + d), dx = S.x - nx, dz = S.z - nz, l = Math.hypot(dx, dz); if (l < R) l > 1e-4 ? out(dx / l, dz / l, R - l) : out(0, 1, R); }
+  if (Math.abs(S.x) > W / 2 - .35) out(-Math.sign(S.x), 0, Math.abs(S.x) - W / 2 + .35); if (Math.abs(S.z) > D / 2 - .35) out(0, -Math.sign(S.z), Math.abs(S.z) - D / 2 + .35);
+  const e = Math.min(dt * 14, 1), slip = gas ? mix(vf, goal, clamp(1.3 - lim, 0, .85)) : vf;
+  S.y = mix(S.y, (ys[0] + ys[1] + ys[2] + ys[3]) / 4, e); S.pitch = mix(S.pitch, Math.atan2(ys[0] + ys[1] - ys[2] - ys[3], .8), e); S.roll = mix(S.roll, Math.atan2(ys[1] + ys[3] - ys[0] - ys[2], .78), e);
+  S.mu = mix(S.mu, mu, e); S.d = dp; S.v = Math.hypot(S.vx, S.vz); wheels.forEach((g, i) => S.spin[i] -= (slip + S.w * (i % 2 ? .195 : -.195)) / .115 * dt);
+}
+
+/* ---------- 画面 ---------- */
+const panel = $('panel');
+panel.innerHTML = GROUPS.map(g => `<details ${g.open ? 'open' : ''}><summary><h2>${g.name}</h2></summary>${g.items.map(i => i.pick ? `<div class="row"><label>${i.name}</label><div class="pick" role="group" aria-label="${i.name}">${i.pick.map((n, k) => `<button data-pick="${i.id}" data-n="${k}">${n}</button>`).join('')}</div>${i.help ? `<p>${i.help}</p>` : ''}</div>` : `<div class="row"><label for="p-${i.id}">${i.name}<output id="o-${i.id}"></output></label><input type="range" id="p-${i.id}" min="${i.min}" max="${i.max}" step="${i.step}">${i.ends ? `<div class="ends"><span>${i.ends[0]}</span><span>${i.ends[1]}</span></div>` : ''}${i.help ? `<p>${i.help}</p>` : ''}</div>`).join('')}</details>`).join('');
+$('presets').innerHTML = PRESETS.map((p, i) => `<button data-preset="${i}">${p[0]}</button>`).join('');
+const say = t => $('say').textContent = t;
+function show() {
+  for (const i of ITEMS) { if (i.pick) { document.querySelectorAll(`[data-pick=${i.id}]`).forEach(b => b.setAttribute('aria-pressed', +b.dataset.n === P[i.id])); continue; } $('p-' + i.id).value = P[i.id]; const v = i.log ? LOG(P[i.id]) : P[i.id]; $('o-' + i.id).innerHTML = `${i.step < .1 ? v.toFixed(2) : v >= 10 && i.log ? Math.round(v) : v}<small>${i.unit || ''}</small>`; }
+  document.querySelectorAll('[data-preset]').forEach((b, n) => b.setAttribute('aria-pressed', Object.entries(PRESETS[n][1]).every(([k, v]) => P[k] === v)));
+  try { localStorage.setItem('snow-field', JSON.stringify(P)); } catch {}
+}
+panel.addEventListener('input', e => { const id = e.target.id?.slice(2); if (!(id in P)) return; P[id] = +e.target.value; if (id === 'freeze') freeze(); show(); });
+document.addEventListener('click', e => { const b = e.target.closest('button'); if (!b) return;
+  if (b.dataset.pick) { P[b.dataset.pick] = +b.dataset.n; if (b.dataset.pick === 'detail') { chosen = true; meshDetail(); } lights(); show(); }
+  if (b.dataset.preset) { const [n, v, bare] = PRESETS[b.dataset.preset]; if (bare) wipe(); Object.assign(P, v); if ('freeze' in v) freeze(); show(); say(`「${n}」にしました。`); } });
+$('mode').onclick = () => { const on = $('mode').getAttribute('aria-pressed') !== 'true'; $('mode').setAttribute('aria-pressed', on); canvas.classList.toggle('touching', on); say(on ? '雪の上をなぞると崩れます。もう一度押すと視点の操作に戻ります。' : 'ドラッグで視点を回し、ホイールで近づけます。'); };
+let paused = false, chosen = false; $('pause').onclick = () => { paused = !paused; $('pause').setAttribute('aria-pressed', paused); };
+$('clear').onclick = () => { wipe(); P.freeze = 0; show(); say('雪、氷、つららを消しました。'); };
+$('reset').onclick = () => { Object.assign(P, START); freeze(); meshDetail(); lights(); show(); say('設定を最初に戻しました。'); };
+$('copy').onclick = async () => { const L = ITEMS.filter(i => i.py).map(i => `    ${i.py}=${i.id === 'windDir' ? (P.windDir * Math.PI / 180).toFixed(3) : +val(i.id).toFixed(3)},`), t = `SnowParams(\n${L.join('\n')}\n)`; $('code').textContent = t; try { await navigator.clipboard.writeText(t); say('コピーしました。Python版の params に貼り付けられます。'); } catch { $('code').style.display = 'block'; say('下の文字を選んでコピーしてください。'); } };
+const KEY = { w: 'ArrowUp', a: 'ArrowLeft', s: 'ArrowDown', d: 'ArrowRight' };
+addEventListener('keydown', e => { const k = KEY[e.key.toLowerCase()] || e.key; if (!k.startsWith('Arrow') || /INPUT/.test(document.activeElement?.tagName) || e.ctrlKey || e.metaKey) return; keys.add(k); e.preventDefault(); });
+addEventListener('keyup', e => keys.delete(KEY[e.key.toLowerCase()] || e.key)); addEventListener('blur', () => keys.clear());
+document.querySelectorAll('[data-k]').forEach(b => { b.onpointerdown = e => { b.setPointerCapture(e.pointerId); keys.add(b.dataset.k); }; b.onpointerup = b.onpointercancel = () => keys.delete(b.dataset.k); });
+const view = { yaw: .5, tilt: .24, far: 5, at: V3(0, 0, 0) }, fingers = new Map(), ray = new T.Raycaster(); let brush = null;
+const hit = e => { const r = canvas.getBoundingClientRect(); ray.setFromCamera(new T.Vector2((e.clientX - r.left) / r.width * 2 - 1, 1 - (e.clientY - r.top) / r.height * 2), cam); let y = .08, p = null; for (let i = 0; i < 4; i++) { const t = (y - ray.ray.origin.y) / ray.ray.direction.y; if (!(t > 0)) return null; p = ray.ray.at(t, V3()); if (Math.abs(p.x) > W / 2 || Math.abs(p.z) > D / 2) return null; const k = at(p.x, p.z); y = ground[k] + depth[k]; } return p; };
+/* 雪玉: 崩した雪を飛ばし、落ちた所に積もらせる */
+const BITS = 1500, bits = [], bitMesh = new T.InstancedMesh(new T.IcosahedronGeometry(1, 1), new T.MeshStandardMaterial({ color: 0xf2f6fb, roughness: .9 }), BITS); bitMesh.castShadow = true; bitMesh.frustumCulled = false; bitMesh.count = 0; scene.add(bitMesh);
+function sweep(p, o) { const vx = p.x - o.x, vz = p.z - o.z, L = Math.hypot(vx, vz); if (L < .002) return; const n = Math.ceil(L / .04), R = .13, r = Math.ceil(R / CELL);
+  for (let s = 1; s <= n; s++) { const x = mix(o.x, p.x, s / n), z = mix(o.z, p.z, s / n), c = at(x, z), ci = c % NX, cj = c / NX | 0; for (let j = -r; j <= r; j++) for (let i = -r; i <= r; i++) { const X = ci + i, Z = cj + j; if (X < 0 || Z < 0 || X >= NX || Z >= NY) continue; const d = Math.hypot(i, j) * CELL / R; if (d >= 1) continue; const k = Z * NX + X, f = (1 - d * d) * .55, m = swe[k] * f; if (m < .001) continue; swe[k] -= m; depth[k] *= 1 - f; const h = m * .65, to = at(px(X) + vx / L * .2 + gauss() * .04, pz(Z) + vz / L * .2 + gauss() * .04); if (valid[to]) { swe[to] += h; depth[to] += h / 220; }
+      if (rnd() < .16 && bits.length < BITS) bits.push({ x: px(X), y: ground[k] + depth[k] + .05, z: pz(Z), vx: vx / L * (.4 + rnd()) + gauss() * .3, vy: .7 + rnd() * 1.3, vz: vz / L * (.4 + rnd()) + gauss() * .3, r: .006 + .014 * rnd(), m: m * .35 / .16 }); } } }
+function flyBits(dt) { for (let i = bits.length; i--;) { const b = bits[i]; b.vy -= 9.8 * dt; b.x += b.vx * dt; b.y += b.vy * dt; b.z += b.vz * dt; const k = at(b.x, b.z); if (b.y < ground[k] + depth[k]) { if (valid[k]) { swe[k] += b.m; depth[k] += b.m / 220; } bits[i] = bits[bits.length - 1]; bits.pop(); } } bits.forEach((b, i) => { mm.makeScale(b.r, b.r, b.r); mm.setPosition(b.x, b.y, b.z); bitMesh.setMatrixAt(i, mm); }); bitMesh.count = bits.length; bitMesh.instanceMatrix.needsUpdate = true; }
+canvas.onpointerdown = e => { canvas.setPointerCapture(e.pointerId); fingers.set(e.pointerId, [e.clientX, e.clientY]); if (canvas.classList.contains('touching') && fingers.size === 1) brush = hit(e); };
+canvas.onpointermove = e => { const o = fingers.get(e.pointerId); if (!o) return; const dx = e.clientX - o[0], dy = e.clientY - o[1];
+  if (fingers.size === 2) { const other = [...fingers].find(([i]) => i !== e.pointerId)[1], a = Math.hypot(o[0] - other[0], o[1] - other[1]), b = Math.hypot(e.clientX - other[0], e.clientY - other[1]); view.far = clamp(view.far * a / (b || 1), 1.2, 11); }
+  else if (canvas.classList.contains('touching')) { const p = hit(e); if (p && brush) sweep(p, brush); brush = p; }
+  else { view.yaw -= dx * .006; view.tilt = clamp(view.tilt + dy * .005, .04, 1.45); }
+  fingers.set(e.pointerId, [e.clientX, e.clientY]); };
+canvas.onpointerup = canvas.onpointercancel = e => { fingers.delete(e.pointerId); brush = null; };
+canvas.addEventListener('wheel', e => { e.preventDefault(); view.far = clamp(view.far * Math.exp(e.deltaY * .001), 1.2, 11); }, { passive: false });
+let sharp = 1; const fit = () => { const r = $('view').getBoundingClientRect(); gl.setPixelRatio(Math.min(devicePixelRatio, 1.75) * sharp); gl.setSize(r.width, r.height, false); cam.aspect = r.width / Math.max(r.height, 1); cam.fov = cam.aspect < 1 ? 52 : 42; cam.updateProjectionMatrix(); flakes.material.uniforms.px.value = r.height * gl.getPixelRatio() / Math.tan(cam.fov * Math.PI / 360); }, sizer = new ResizeObserver(fit); sizer.observe($('view'));
+
+/* ---------- 進行 ---------- */
+/* 重い端末では、影の更新、解像度、ポリゴンの順に自動で軽くする */
+let slow = 0, spent = 0, counted = 0; gl.shadowMap.autoUpdate = false;
+function adapt(ms) {
+  if (ms > 500 || document.hidden || window.__snow.still) return; spent += ms; if (++counted < 45) return;
+  const fps = 1000 * counted / spent; spent = counted = 0; if (fps > 26 || slow > 4) return;
+  slow++; if (slow === 1 || slow === 3) { sharp *= .78; fit(); } else if (slow === 2 && !chosen && P.detail) { P.detail = 0; meshDetail(); show(); }
+}
+let last = 0, due = 0, frame = 0; const fallen = V3(0, 0, 0);
+function place() {
+  car.position.set(S.x, S.y, S.z); car.rotation.set(0, S.a, 0); car.rotateZ(S.pitch); car.rotateX(S.roll); wheels.forEach((g, i) => g.rotation.z = S.spin[i]);
+  const f = view.at; f.lerp(V3(S.x * .75 + HOUSE.x * .1, S.y + .38, S.z * .75 - .25), frame ? .06 : 1);
+  cam.position.set(f.x + Math.sin(view.yaw) * Math.cos(view.tilt) * view.far, f.y + Math.sin(view.tilt) * view.far, f.z + Math.cos(view.yaw) * Math.cos(view.tilt) * view.far);
+  const k = at(cam.position.x, cam.position.z); cam.position.y = Math.max(cam.position.y, Math.max(hillAt(cam.position.x, cam.position.z), ground[k]) + depth[k] + .12); cam.lookAt(f); dome.position.copy(cam.position);
+}
+function refresh() {
+  let d = 0; for (let i = 0; i < NX; i += 6) d += depth[i] + depth[N - 1 - i]; d /= 2 * Math.ceil(NX / 6);
+  hills.position.y = d; U.uSnow.value = clamp(d / .02, 0, 1); U.uWet.value = clamp(val('water') / .2, 0, 1); uTree.value = clamp(trees.swe / 5, 0, 1); drawRoof(); drawIcicles(); upload();
+  const cap = clamp(roof.depth / .1, 0, 1.3); for (const c of caps) { c.visible = cap > .02; c.scale.set(1, cap, 1); }
+}
+function loop(now) {
+  requestAnimationFrame(loop); adapt(now - last); gl.shadowMap.needsUpdate = frame % (slow ? 4 : 2) === 0; const dt = Math.min((now - last) / 1000 || 0, .05); last = now;
+  if (!paused && dt) { clock += dt; const gas = keys.has('ArrowUp') - keys.has('ArrowDown'), turn = keys.has('ArrowLeft') - keys.has('ArrowRight'); for (let i = 0; i < 2; i++) drive(dt / 2, gas, turn); flyBits(dt); due += dt; if (due > .06) { weather(due); due = 0; }
+    const [wx, wz] = windNow(), u = flakes.material.uniforms; fallen.x += wx * .6 * dt; fallen.z += wz * .6 * dt; fallen.y -= (1 + 10 * Math.min(val('water'), .15)) * dt; u.off.value.copy(fallen); u.t.value = clock; }
+  { const u = flakes.material.uniforms; u.mid.value.copy(view.at); u.size.value = 1 + 5 * Math.min(val('water'), .15); flakes.geometry.setDrawRange(0, P.snowfall ? Math.min(900 * P.snowfall ** .8, FL) | 0 : 0); }
+  if (frame % 2 === 0) refresh(); place(); gl.render(scene, cam);
+  if (frame % 12 === 0) { $('gMu').textContent = S.mu.toFixed(2); $('gDepth').textContent = (S.d * 100).toFixed(1); $('gSpeed').textContent = (S.v || 0).toFixed(1); let m = 0; for (const l of icicle) m = Math.max(m, l); $('gIce').textContent = Math.round(m * 100); }
+  frame++;
+}
+/* 開いたときから轍とつららがある状態にする */
+lay(.1); roof.swe = 12; roof.depth = .11; trees.swe = 5; if (P.freeze) { const f = P.freeze; freeze(); P.freeze = f; }
+{ const s = [P.temperature, P.water, P.speed]; P.temperature = -3; P.water = 6; for (let i = 0; i < 40; i++) growIcicles(1100); [P.temperature, P.water, P.speed] = s; }
+for (let i = 0; i < 520; i++) drive(1 / 100, 1, i > 200 && i < 330 ? .55 : i > 330 ? -.5 : 0);
+settle(3); meshDetail(); lights(); show(); $('wait').remove();
+window.__snow = { P, S, view, depth, swe, ice, icicle, roof, weather, refresh, freeze, wipe, lay, muAt, at, gl, show, lights, drive, meshDetail };
+requestAnimationFrame(loop);
+</script>
+</body>
+</html>

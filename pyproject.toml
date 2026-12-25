@@ -1,0 +1,22 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "snow-field"
+version = "0.1.0"
+description = "ロボットシミュレーターの環境に雪を積もらせる"
+requires-python = ">=3.10"
+dependencies = ["numpy>=1.24"]
+
+[project.optional-dependencies]
+mujoco = ["mujoco>=3.3"]
+test = ["pytest", "mujoco>=3.3"]
+examples = ["mujoco>=3.3", "pillow"]
+
+[tool.setuptools.packages.find]
+where = ["python"]
+include = ["snow_field*"]
+
+[tool.pytest.ini_options]
+testpaths = ["python/tests"]
