@@ -137,9 +137,9 @@ fn run() -> Result<()> {
         #[cfg(debug_assertions)]
         if let Some(depth) = prefill.take() {
             for p in &mut world.piles {
-                let (depth, len) = (depth.min(p.cap), p.h.len());
-                for (i, h) in p.h.iter_mut().enumerate() {
-                    *h = depth * (0.8 + 0.2 * (i as f32 * 0.03).sin()) * if i == 0 || i + 1 == len { 0.0 } else { 1.0 };
+                let full = (depth / p.cap).min(1.0);
+                for (h, limit) in p.h.iter_mut().zip(&p.limit) {
+                    *h = limit * full;
                 }
             }
         }

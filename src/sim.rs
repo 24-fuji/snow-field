@@ -3,14 +3,16 @@
 /// 積雪の1列の幅(px)
 pub const COL: f32 = 3.0;
 /// 隣の列との高低差がこれを超えると崩れる
-const MAX_STEP: f32 = COL * 0.8;
+const MAX_STEP: f32 = COL * 1.25;
 const MAX_FLAKES: usize = 4000;
 const MAX_CHUNKS: usize = 2500;
 const RELAX_HZ: f32 = 120.0;
 /// 雪片の見た目の面積に対する積雪量の倍率
 const FLAKE_GAIN: f32 = 3.4;
-/// 崩れて飛ぶ粒が運ぶ雪の量の倍率（粒を小さく保ちつつ数を抑える）
-const CHUNK_GAIN: f32 = 2.2;
+/// 崩した所がならされ続ける時間(秒)
+const STIR: f32 = 0.5;
+/// 着地した塊が雪になじむまでの時間(秒)
+const MELT: f32 = 0.35;
 
 struct Rng(u32);
 
@@ -64,6 +66,17 @@ pub struct Particle {
     fall: f32,
     phase: f32,
     scale: f32,
+    /// 見た目の形を選ぶ番号
+    pub shape: u8,
+    /// 着地して斜面を転げている時間
+    landed: f32,
+}
+
+impl Particle {
+    /// 見た目の半径。着地した塊は縮みながら消える
+    pub fn size(&self) -> f32 {
+        self.r * (1.0 - self.landed / MELT * 0.65)
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
@@ -81,14 +94,32 @@ pub struct Pile {
     pub h: Vec<f32>,
     /// 手前のウィンドウに隠れていない列
     pub visible: Vec<bool>,
+    /// 列ごとの積もる高さの目安。なだらかな起伏をつくる
+    pub limit: Vec<f32>,
+    /// 手前のウィンドウの下端までの高さ。これより上は隠れている
+    pub ceiling: Vec<f32>,
     spill: [f32; 2],
+    /// 崩れた直後の列。残り時間(秒)
+    stir: Vec<f32>,
 }
 
 impl Pile {
     fn new(kind: PileKind, left: f32, width: f32, base: f32, scale: f32) -> Self {
         let n = columns(width);
-        let cap = if kind == PileKind::Floor { 70.0 } else { 22.0 } * scale;
-        Pile { kind, left, base, scale, cap, h: vec![0.0; n], visible: vec![true; n], spill: [0.0; 2] }
+        let cap = if kind == PileKind::Floor { 70.0 } else { 48.0 } * scale;
+        Pile {
+            kind,
+            left,
+            base,
+            scale,
+            cap,
+            h: vec![0.0; n],
+            visible: vec![true; n],
+            limit: profile(kind, n, cap, scale),
+            ceiling: vec![f32::INFINITY; n],
+            spill: [0.0; 2],
+            stir: vec![0.0; n],
+        }
     }
 
     fn col(&self, x: f32) -> Option<usize> {
@@ -111,8 +142,10 @@ impl Pile {
             if i < 0 || i as usize >= self.h.len() {
                 continue;
             }
+            let limit = self.limit[i as usize];
             let h = &mut self.h[i as usize];
-            let keep = if taper { (1.0 - *h / self.cap).max(0.0) } else { 1.0 };
+            // 起伏の高い所ほど多く積もらせる
+            let keep = if taper { ((limit - *h) / self.cap).max(0.0) } else { 1.0 };
             *h = (*h + area * weight(d) / total / COL * keep).min(self.cap * 1.5);
         }
     }
@@ -121,21 +154,59 @@ impl Pile {
     fn relax(&mut self) {
         for i in 1..self.h.len() {
             let d = self.h[i - 1] - self.h[i];
-            if d.abs() > MAX_STEP {
-                let m = (d - MAX_STEP * d.signum()) * 0.25;
+            // 丸い肩の部分だけは急な傾きを許す
+            let step = MAX_STEP.max((self.limit[i - 1] - self.limit[i]).abs() * 1.1);
+            if d.abs() > step {
+                let m = (d - step * d.signum()) * 0.25;
+                self.h[i - 1] -= m;
+                self.h[i] += m;
+                if m.abs() > 0.1 {
+                    self.stir[i] = self.stir[i].max(STIR * 0.5);
+                }
+            }
+            // 崩れた所は角を丸くならす
+            if self.stir[i - 1].max(self.stir[i]) > 0.0 {
+                let m = (self.h[i - 1] - self.h[i]) * 0.12;
                 self.h[i - 1] -= m;
                 self.h[i] += m;
             }
         }
+        for s in &mut self.stir {
+            *s = (*s - 1.0 / RELAX_HZ).max(0.0);
+        }
         if self.kind != PileKind::Floor {
             let last = self.h.len() - 1;
             for (side, i) in [0, last].into_iter().enumerate() {
-                let over = (self.h[i] - MAX_STEP * 1.5).max(0.0) * 0.2;
+                let over = (self.h[i] - self.limit[i]).max(0.0) * 0.2;
                 self.h[i] -= over;
                 self.spill[side] += over * COL;
             }
         }
     }
+}
+
+/// 積もる高さの目安。ゆるやかな起伏で、ウィンドウの上では両端を丸める
+fn profile(kind: PileKind, n: usize, cap: f32, scale: f32) -> Vec<f32> {
+    let seed = match kind {
+        PileKind::Floor => 0.0,
+        PileKind::Window(id) => (id as u64 % 997) as f32,
+    };
+    (0..n)
+        .map(|i| {
+            let x = (i as f32 + 0.5) * COL;
+            let u = x / scale;
+            let dune = 0.93 + 0.17 * (u / 62.0 + seed).sin() + 0.10 * (u / 103.0 + seed * 1.7).sin();
+            let end = if kind == PileKind::Floor {
+                1.0
+            } else {
+                let width = n as f32 * COL;
+                let round = (cap * 1.1).min(width / 2.0);
+                let d = 1.0 - (x.min(width - x) / round).min(1.0);
+                (1.0 - d.powf(2.4)).sqrt()
+            };
+            cap * dune * end
+        })
+        .collect()
 }
 
 fn columns(width: f32) -> usize {
@@ -200,9 +271,13 @@ impl World {
             let PileKind::Window(id) = p.kind else { return true };
             let alive = windows.iter().any(|w| w.id == id && w.ledge);
             if !alive {
+                // 粒の上限で片側だけ消えないよう、全体を均等に間引く
+                let area = p.h.iter().sum::<f32>() * COL;
+                let room = (MAX_CHUNKS - self.chunks.len()) as f32 * 20.0 * p.scale * p.scale;
+                let share = (room / area.max(1.0)).min(1.0);
                 for i in 0..p.h.len() {
                     if p.visible[i] {
-                        self.burst(p.x(i), p.base - p.h[i] * 0.5, p.h[i] * COL, (0.0, 0.0), 40.0, p.scale);
+                        self.burst(p.x(i), p.base - p.h[i] * 0.5, p.h[i] * COL * share, (0.0, 0.0), 40.0, p.scale);
                     }
                 }
             }
@@ -210,10 +285,8 @@ impl World {
         });
 
         for (z, w) in windows.iter().enumerate().filter(|(_, w)| w.ledge) {
-            // 角丸の外側に雪が浮かないよう少し内側に積もらせる
-            let inset = 6.0 * w.scale;
-            let left = w.rect.l + inset;
-            let width = w.rect.r - w.rect.l - inset * 2.0;
+            let left = w.rect.l;
+            let width = w.rect.r - w.rect.l;
             let kind = PileKind::Window(w.id);
             let i = piles.iter().position(|p| p.kind == kind).unwrap_or_else(|| {
                 piles.push(Pile::new(kind, left, width, w.rect.t, w.scale));
@@ -233,6 +306,8 @@ impl World {
                     }
                 }
                 p.h.resize(n, 0.0);
+                p.stir.clear();
+                p.stir.resize(n, 0.0);
             } else if dx != 0.0 || dy != 0.0 {
                 // 速く動かすほど多く振り落とす
                 let dist = dx.hypot(dy) / w.scale;
@@ -248,10 +323,16 @@ impl World {
             }
             p.left = left;
             p.base = w.rect.t;
+            if n != p.limit.len() || p.scale != w.scale {
+                p.cap *= w.scale / p.scale;
+                p.limit = profile(kind, n, p.cap, w.scale);
+            }
             p.scale = w.scale;
 
             p.visible.clear();
             p.visible.resize(n, true);
+            p.ceiling.clear();
+            p.ceiling.resize(n, f32::INFINITY);
             for front in &windows[..z] {
                 let r = front.rect;
                 if r.t <= p.base - 1.0 && p.base - 1.0 < r.b {
@@ -259,6 +340,14 @@ impl World {
                         let x = p.x(c);
                         if r.l <= x && x < r.r {
                             p.visible[c] = false;
+                        }
+                    }
+                } else if r.b < p.base && p.base - r.b < p.cap * 1.5 {
+                    // 手前のウィンドウの内容に雪をかぶせない
+                    for c in 0..n {
+                        let x = p.x(c);
+                        if r.l <= x && x < r.r {
+                            p.ceiling[c] = p.ceiling[c].min(p.base - r.b);
                         }
                     }
                 }
@@ -270,8 +359,9 @@ impl World {
     /// 面積 `area` の雪を粒にして飛ばす
     fn burst(&mut self, x: f32, y: f32, mut area: f32, vel: (f32, f32), spread: f32, scale: f32) {
         while area > 0.0 && self.chunks.len() < MAX_CHUNKS {
-            let r = self.rng.range(0.8, 2.4) * scale;
-            let a = std::f32::consts::PI * r * r * CHUNK_GAIN;
+            // 小さい塊を多め、大きい塊を少なめにする
+            let r = (1.0 + 4.0 * self.rng.unit().powi(2)) * scale;
+            let a = std::f32::consts::PI * r * r;
             // 端数は確率で粒にして、平均の雪量を保つ
             if area < a && self.rng.unit() > area / a {
                 break;
@@ -287,6 +377,8 @@ impl World {
                 fall: 0.0,
                 phase: 0.0,
                 scale,
+                shape: (k * 997.0) as u8,
+                landed: 0.0,
             });
         }
     }
@@ -303,7 +395,7 @@ impl World {
             .iter()
             .find(|m| m.rect.l <= to.0 && to.0 < m.rect.r && m.rect.t <= to.1 && to.1 < m.rect.b)
             .map_or(1.0, |m| m.scale);
-        let radius = 20.0 * scale;
+        let radius = 32.0 * scale;
         let speed = dist / dt;
         let k = speed.min(1400.0 * scale) / speed / dt;
         let vel = (dx * k, dy * k);
@@ -321,39 +413,42 @@ impl World {
         let steps = (dist / (radius * 0.35)).ceil() as usize;
         let mut piles = std::mem::take(&mut self.piles);
         for p in &mut piles {
-            let reach = p.base - p.cap * 1.5 - radius;
-            if from.1.max(to.1) < reach || from.1.min(to.1) > p.base + radius {
+            let below = p.base + radius * 0.6;
+            if from.1.max(to.1) < p.base - p.cap * 1.5 || from.1.min(to.1) > below {
                 continue;
             }
             for s in 1..=steps {
                 let t = s as f32 / steps as f32;
                 let (cx, cy) = (from.0 + dx * t, from.1 + dy * t);
+                if cy > below {
+                    continue;
+                }
+                // 触れた高さまで表面を下げる。それより下の雪は薄く残る
+                let rest = (p.base - cy - 4.0 * scale).max(0.0);
                 let first = ((cx - radius - p.left) / COL).floor().max(0.0) as usize;
                 let end = ((cx + radius - p.left) / COL).ceil().max(0.0) as usize;
                 let mut removed = 0.0;
                 for i in first..end.min(p.h.len()) {
-                    let half = (radius * radius - (p.x(i) - cx).powi(2)).max(0.0).sqrt();
-                    let cut = (cy + half).min(p.base) - (cy - half).max(p.base - p.h[i]);
+                    let near = 1.0 - ((p.x(i) - cx) / radius).powi(2);
+                    let cut = (p.h[i] - rest) * near * 0.5;
                     if cut > 0.0 && p.visible[i] {
                         p.h[i] -= cut;
+                        p.stir[i] = STIR;
                         removed += cut * COL;
                     }
                 }
                 if removed <= 0.0 {
                     continue;
                 }
-                // 横に動かした分だけ、進行方向に雪を押し出す
-                let plow = removed * 0.35 * dx.abs() / dist;
-                if plow > 0.0 {
-                    let ahead = cx + dx.signum() * radius * self.rng.range(1.1, 1.9);
-                    p.deposit(ahead, plow, radius * 0.5, false);
-                }
-                let y = cy.clamp(p.base - p.cap, p.base - 2.0);
-                let parts = 4;
+                // 一部は進行方向へ押し出し、一部は塊になって斜面を転げる。残りは踏み固まる
+                let ahead = cx + dx.signum() * radius * self.rng.range(1.0, 1.6);
+                p.deposit(ahead, removed * 0.10 * dx.abs() / dist, radius * 0.5, false);
+                let parts = 3;
                 for _ in 0..parts {
-                    let x = cx + self.rng.range(-0.8, 0.8) * radius;
-                    let v = (vel.0 * 0.45, vel.1 * 0.45);
-                    self.burst(x, y, (removed - plow) / parts as f32, v, 130.0, scale);
+                    let x = cx + self.rng.range(-1.7, 1.7) * radius;
+                    let Some(i) = p.col(x).filter(|&i| p.visible[i]) else { continue };
+                    let y = p.base - p.h[i].min(p.ceiling[i]) - 4.0 * scale;
+                    self.burst(x, y, removed * 0.13 / parts as f32, (vel.0 * 0.06, 0.0), 45.0, scale);
                 }
             }
         }
@@ -373,7 +468,7 @@ impl World {
             f.vy += (f.fall - f.vy) * ease;
         }
         for c in &mut self.chunks {
-            c.vy += 900.0 * c.scale * dt;
+            c.vy += 520.0 * c.scale * dt;
             let drag = (-1.6 * dt).exp();
             c.vx *= drag;
             c.vy *= drag;
@@ -418,6 +513,7 @@ impl World {
                 n -= 1.0;
                 // 小さい粒ほど遠くにあるように遅く落とす
                 let size = self.rng.unit().powi(2);
+                let phase = self.rng.range(0.0, std::f32::consts::TAU);
                 let fall = (45.0 + 55.0 * size + self.rng.range(0.0, 15.0)) * m.scale;
                 self.flakes.push(Particle {
                     x: self.rng.range(m.rect.l, m.rect.r),
@@ -426,8 +522,10 @@ impl World {
                     vx: 0.0,
                     vy: fall,
                     fall,
-                    phase: self.rng.range(0.0, std::f32::consts::TAU),
+                    phase,
                     scale: m.scale,
+                    shape: (phase * 40.0) as u8,
+                    landed: 0.0,
                 });
             }
         }
@@ -444,11 +542,21 @@ impl World {
                 if pile.visible[i] && before <= pile.base && p.y >= pile.base - pile.h[i] {
                     let area = std::f32::consts::PI * p.r * p.r;
                     if flake {
-                        pile.deposit(p.x, area * FLAKE_GAIN, p.r * 6.0, true);
-                    } else {
-                        pile.deposit(p.x, area * CHUNK_GAIN * 0.85, p.r * 3.0, false);
+                        pile.deposit(p.x, area * FLAKE_GAIN, p.r * 14.0, true);
+                        return false;
                     }
-                    return false;
+                    // 塊は斜面を少し転げてから雪になじむ
+                    p.landed += dt;
+                    if p.landed >= MELT {
+                        pile.deposit(p.x, area, p.r * 4.0, false);
+                        return false;
+                    }
+                    let (l, r) = (i.saturating_sub(2), (i + 2).min(pile.h.len() - 1));
+                    let slope = (pile.h[l] - pile.h[r]) / ((r - l).max(1) as f32 * COL);
+                    p.vx += slope * 500.0 * p.scale * dt;
+                    p.vy = 0.0;
+                    p.y = pile.base - pile.h[i];
+                    break;
                 }
             }
         }
@@ -516,7 +624,25 @@ mod tests {
         run(&mut w, 5.0);
         assert!(w.chunks.is_empty());
         let after = volume(&w.piles[0]);
-        assert!(after < before && after > before * 0.97, "{before} -> {after}");
+        assert!(after < before && after > before * 0.9, "{before} -> {after}");
+    }
+
+    #[test]
+    fn digging_leaves_a_thin_layer_and_a_steep_slope() {
+        let mut w = world();
+        w.intensity = 0.0;
+        w.piles[0].h.fill(60.0);
+        for k in 0..60 {
+            let x = 900.0 + k as f32 * 4.0;
+            w.sweep((x, 1012.0), (x + 4.0, 1012.0), DT);
+            w.step(DT);
+        }
+        run(&mut w, 1.0);
+        let p = &w.piles[0];
+        let mid = p.h[p.col(1010.0).unwrap()];
+        assert!((8.0..30.0).contains(&mid), "残る層 {mid}");
+        let steep = p.h.windows(2).map(|s| (s[0] - s[1]).abs()).fold(0.0, f32::max);
+        assert!(steep > COL * 0.7, "斜面 {steep}");
     }
 
     #[test]
@@ -566,6 +692,35 @@ mod tests {
         w.set_windows(&[window(1, 600.0, 500.0, 1000.0, 900.0)]);
         let near = w.piles[1].h.iter().position(|h| *h == 9.0).unwrap();
         assert!((w.piles[1].x(near) - 900.0).abs() <= COL * 2.0);
+    }
+
+    #[test]
+    fn snow_forms_dunes_with_round_shoulders() {
+        let mut w = world();
+        w.intensity = 3.0;
+        let win = window(1, 400.0, 500.0, 1400.0, 900.0);
+        for _ in 0..60 * 600 {
+            w.set_windows(&[win]);
+            w.step(DT);
+        }
+        let h = &w.piles[1].h;
+        let middle = &h[40..h.len() - 40];
+        let high = middle.iter().cloned().fold(0.0, f32::max);
+        let low = middle.iter().cloned().fold(f32::MAX, f32::min);
+        assert!(high - low > 6.0, "起伏 {low}..{high}");
+        assert!(h[0] < high * 0.6 && h[8] > low * 0.5, "肩 {} {}", h[0], h[8]);
+    }
+
+    #[test]
+    fn snow_does_not_cover_front_window_above() {
+        let mut w = world();
+        let front = window(1, 600.0, 200.0, 900.0, 480.0);
+        let back = window(2, 400.0, 500.0, 1200.0, 900.0);
+        w.set_windows(&[front, back]);
+        let p = w.piles.iter().find(|p| p.kind == PileKind::Window(2)).unwrap();
+        assert_eq!(p.ceiling[p.col(700.0).unwrap()], 20.0);
+        assert!(p.ceiling[p.col(500.0).unwrap()].is_infinite());
+        assert!(p.visible[p.col(700.0).unwrap()]);
     }
 
     #[test]
