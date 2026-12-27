@@ -164,7 +164,7 @@ impl Gpu {
             let mut drawn = Ok(());
             for p in &world.piles {
                 let right = p.left + p.h.len() as f32 * COL;
-                let near = p.base > oy && p.base - p.cap * 1.5 < oy + h && right > ox && p.left < ox + w;
+                let near = p.base > oy && p.base - p.reach() < oy + h && right > ox && p.left < ox + w;
                 if near {
                     drawn = drawn.and(self.pile(p, ox, oy));
                 }
@@ -218,8 +218,11 @@ impl Gpu {
                 let first = (0..p.h.len()).find(differs).unwrap_or(0);
                 let end = (0..p.h.len()).rev().find(differs).map_or(first, |i| i + 1);
                 let mut image = o.image;
+                let height = image.height;
                 look::repaint(p, &mut image, first..end);
-                (image, Some(o.bitmap))
+                // 雪の高さに合わせて画像の大きさが変わったら、ビットマップも作り直す
+                let same = image.height == height;
+                (image, same.then_some(o.bitmap))
             }
             _ => (look::pile(p), None),
         };

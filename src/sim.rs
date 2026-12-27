@@ -131,6 +131,11 @@ impl Pile {
         self.left + (i as f32 + 0.5) * COL
     }
 
+    /// 雪が届いている高さ。普段の積もり方で収まる高さを下回らない
+    pub fn reach(&self) -> f32 {
+        self.h.iter().copied().fold(self.cap * 1.5, f32::max)
+    }
+
     /// 面積 `area` を x の周囲になだらかに載せる
     fn deposit(&mut self, x: f32, area: f32, radius: f32, taper: bool) {
         let span = (radius / COL).ceil().max(1.0) as i32;
@@ -146,7 +151,7 @@ impl Pile {
             let h = &mut self.h[i as usize];
             // 起伏の高い所ほど多く積もらせる
             let keep = if taper { ((limit - *h) / self.cap).max(0.0) } else { 1.0 };
-            *h = (*h + area * weight(d) / total / COL * keep).min(self.cap * 1.5);
+            *h += area * weight(d) / total / COL * keep;
         }
     }
 
@@ -333,6 +338,7 @@ impl World {
             p.visible.resize(n, true);
             p.ceiling.clear();
             p.ceiling.resize(n, f32::INFINITY);
+            let reach = p.reach();
             for front in &windows[..z] {
                 let r = front.rect;
                 if r.t <= p.base - 1.0 && p.base - 1.0 < r.b {
@@ -342,7 +348,7 @@ impl World {
                             p.visible[c] = false;
                         }
                     }
-                } else if r.b < p.base && p.base - r.b < p.cap * 1.5 {
+                } else if r.b < p.base && p.base - r.b < reach {
                     // 手前のウィンドウの内容に雪をかぶせない
                     for c in 0..n {
                         let x = p.x(c);
@@ -414,7 +420,7 @@ impl World {
         let mut piles = std::mem::take(&mut self.piles);
         for p in &mut piles {
             let below = p.base + radius * 0.6;
-            if from.1.max(to.1) < p.base - p.cap * 1.5 || from.1.min(to.1) > below {
+            if from.1.max(to.1) < p.base - p.reach() || from.1.min(to.1) > below {
                 continue;
             }
             for s in 1..=steps {
@@ -609,6 +615,26 @@ mod tests {
         assert!(p.h.iter().all(|h| h.is_finite() && *h >= 0.0 && *h <= p.cap * 1.5));
         assert!(volume(p) / 1920.0 < p.cap);
         assert!(w.flakes.len() < MAX_FLAKES);
+    }
+
+    #[test]
+    fn fallen_snow_piles_up_without_a_flat_top() {
+        let mut w = world();
+        w.intensity = 0.0;
+        w.piles[0].h = w.piles[0].limit.clone();
+        let win = window(1, 1200.0, 500.0, 1800.0, 900.0);
+        for _ in 0..8 {
+            w.set_windows(&[win]);
+            let ledge = &mut w.piles[1];
+            ledge.h = ledge.limit.clone();
+            w.set_windows(&[]);
+            run(&mut w, 4.0);
+        }
+        let p = &w.piles[0];
+        let top = p.h.iter().cloned().fold(0.0, f32::max);
+        assert!(top > p.cap * 1.6, "頂上 {top}");
+        let flat = p.h.iter().filter(|h| top - **h < 0.01).count();
+        assert!(flat < 5, "同じ高さで並ぶ列 {flat}");
     }
 
     #[test]

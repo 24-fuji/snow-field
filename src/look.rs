@@ -81,7 +81,9 @@ pub fn repaint(p: &Pile, image: &mut Image, changed: std::ops::Range<usize>) {
     let width = (n as f32 * COL) as usize;
     let hangs = p.kind != PileKind::Floor;
     let below = if hangs { (7.0 * p.scale).ceil() as usize } else { 0 };
-    let above = (p.cap * 1.5).ceil() as usize + 1;
+    // 高く積もった分は、作り直しが続かないよう段階的に画像を広げる
+    let block = p.cap * 0.5;
+    let above = ((p.reach() / block).ceil() * block).ceil() as usize + 1;
     let height = above + below;
     let shown = |i: usize| p.visible[i] && p.h[i] > 0.15;
 
@@ -211,5 +213,17 @@ mod tests {
         p.h[240..275].fill(12.0);
         repaint(p, &mut image, 240..275);
         assert!(image.px == pile(p).px);
+
+        // 普段の高さを超えても頂上まで描き、低くなれば元の大きさに戻る
+        let usual = image.height;
+        p.h[240..275].fill(300.0);
+        repaint(p, &mut image, 240..275);
+        assert!(image.height > 300 && image.px == pile(p).px);
+        let x = (257.5 * COL) as usize;
+        let row = image.height as usize - 299;
+        assert!(image.px[(row * image.width as usize + x) * 4 + 3] > 0);
+        p.h[240..275].fill(12.0);
+        repaint(p, &mut image, 240..275);
+        assert!(image.height == usual && image.px == pile(p).px);
     }
 }
